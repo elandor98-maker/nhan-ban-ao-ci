@@ -927,6 +927,35 @@ class AppsRepository {
                 } catch (e: Exception) {
                     gridDiag("disk scan failed: ${e.message}")
                 }
+                // 1.36: also derive candidates from installed base
+                // APKs under data/app/<pkg> crossed with every uid
+                // seen on disk / in core.users -- covers clones whose
+                // data dir was wiped/moved but whose install record
+                // (base.apk) still exists in the box.
+                try {
+                    val appRoot = BEnvironment.getAppRootDir()
+                    val pkgDirs = appRoot?.listFiles()
+                    gridDiag("appRoot=$appRoot pkgs=${pkgDirs?.map { it.name }}")
+                    val uidPool = (diskUids + core.users.map { it.id }).toSet()
+                    for (pkgDir in pkgDirs ?: emptyArray()) {
+                        val pkg = pkgDir.name
+                        if (!pkgDir.isDirectory || !pkg.contains('.')) continue
+                        if (pkg == "com.onebitmonochrome.blackboxgallery" ||
+                                        pkg == "vn.nhanban.ao") continue
+                        val hasBase = File(pkgDir, "base.apk").isFile ||
+                                (pkgDir.listFiles()?.isNotEmpty() == true)
+                        if (!hasBase) continue
+                        for (uid in uidPool) {
+                            if ((pkg to uid) !in candidates &&
+                                            (pkg to uid) !in shown) {
+                                candidates[pkg to uid] =
+                                        customNames[pkg to uid] ?: pkg
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    gridDiag("app scan failed: ${e.message}")
+                }
                 gridDiag("candidates=${candidates.size} ${candidates.keys} diskUids=$diskUids failed=$failedUserIds")
                 for ((key, label) in candidates) {
                     val (packageName, ownerUserId) = key
@@ -939,7 +968,17 @@ class AppsRepository {
                     val installed = try {
                         core.isInstalled(packageName, ownerUserId)
                     } catch (e: Exception) { false }
-                    if (!hasData && !installed) {
+                    // 1.36: a custom name / saved grid-order entry
+                    // is durable user evidence -- restore the card
+                    // even when hasData/installed probes both miss
+                    // (probes may be the broken part); tapping a
+                    // truly dead clone fails visibly, a missing card
+                    // hides a live login. Disk/app-scan-only
+                    // candidates still need hasData or installed.
+                    val strongEvidence =
+                            customNames.containsKey(packageName to ownerUserId) ||
+                                    orderKeys.contains("$packageName@$ownerUserId")
+                    if (!hasData && !installed && !strongEvidence) {
                         gridDiag("skip ghost $packageName@$ownerUserId hasData=$hasData installed=$installed")
                         continue
                     }
@@ -968,6 +1007,19 @@ class AppsRepository {
                 gridDiag("restore failed: ${e.message}")
             }
             gridDiag("done total=${appInfoList.size} restored=$restored failed=$failedUserIds cards=${appInfoList.map { "${it.name}/${it.packageName}@${if (it.linkedUserId >= 0) it.linkedUserId else displayUserId}" }}")
+            // 1.36: file channel proved unreadable on device (log
+            // frozen at 1.30 stamp), so the grid summary also goes
+            // out as a priority toast + write-status: one screenshot
+            // of the grid proves users/total/restored and whether
+            // diagFile writes land anywhere.
+            try {
+                top.niunaijun.blackbox.fake.PickerIntentRouter.diagPriority(
+                        "Lưới: total=${appInfoList.size} restored=$restored " +
+                                "users=${core.users.map { it.id }} failed=$failedUserIds " +
+                                "diag=${top.niunaijun.blackbox.fake.PickerIntentRouter.diagFileStatus()}")
+            } catch (e: Exception) {
+                Log.w(TAG, "grid toast failed: ${e.message}")
+            }
             return failedUserIds.isEmpty()
         } catch (e: Exception) {
             Log.e(TAG, "Error in appendLinkedInstances: ${e.message}")

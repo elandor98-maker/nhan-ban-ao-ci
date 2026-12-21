@@ -9,6 +9,12 @@ import android.content.pm.ResolveInfo;
 import android.os.Handler;
 import android.os.Looper;
 import android.widget.Toast;
+import android.util.Log;
+import android.net.Uri;
+import android.provider.MediaStore;
+import android.content.ContentValues;
+import android.database.Cursor;
+import java.io.OutputStream;
 
 import java.io.File;
 import java.io.FileWriter;
@@ -78,18 +84,37 @@ public final class PickerIntentRouter {
      */
     private static final Object DIAG_FILE_LOCK = new Object();
 
+    // 1.36: on-device evidence 21/12: bbx-diag.log in
+    // Android/data/<host>/files stayed at the 1.30 stamp (32 lines,
+    // 17:17) through 1.31-1.35 -- grid diag lines never landed in
+    // the file Termux/SAF reads, so every candidate-dir append in
+    // the host/grid process is either redirected by the box IO
+    // rules to a virtual path or failing silently. diagFile now
+    // ALSO (a) mirrors every line to logcat tag bbx-diag, and
+    // (b) appends via MediaStore Downloads, which the system
+    // media provider writes to the REAL Download/bbx-diag.log
+    // regardless of in-process IO redirection -- readable from
+    // Termux storage/downloads and any file manager. Candidate
+    // dirs stay as before. Write outcomes are counted and the
+    // last error kept, so a grid summary toast can prove which
+    // channel worked.
+    private static volatile int DIAG_WRITE_OK = 0;
+    private static volatile int DIAG_WRITE_FAIL = 0;
+    private static volatile String DIAG_LAST_ERROR = "-";
+
+    public static String diagFileStatus() {
+        return "ok=" + DIAG_WRITE_OK + " fail=" + DIAG_WRITE_FAIL
+                + " err=" + DIAG_LAST_ERROR;
+    }
+
     public static void diagFile(String line) {
-        // 1.32: write to EVERY distinct candidate dir, not just the
-        // first that exists. 1.31 explicit raw host path produced no
-        // new lines on device (log tail stayed at the 1.30 stamp):
-        // the dir existed so the getExternalFilesDir fallback never
-        // ran, while the raw-path append itself failed silently
-        // (scoped-storage FUSE / guest IO redirection). Writing all
-        // candidates costs nothing at diag volume and guarantees
-        // the provider-process file (getExternalFilesDir, the path
-        // that worked in 1.30) always gets the line.
         String stamp = new SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
                 .format(new Date());
+        String full = stamp + " " + line;
+        try {
+            Log.i("bbx-diag", full);
+        } catch (Throwable ignored) {
+        }
         java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
         java.util.List<File> candidates = new java.util.ArrayList<>();
         try {
@@ -99,10 +124,18 @@ public final class PickerIntentRouter {
         } catch (Throwable ignored) {
         }
         try {
+            candidates.add(android.os.Environment
+                    .getExternalStoragePublicDirectory(
+                            android.os.Environment.DIRECTORY_DOWNLOADS));
+        } catch (Throwable ignored) {
+        }
+        try {
             Context ctx = BlackBoxCore.getContext();
             if (ctx != null) {
-                File ext = ctx.getExternalFilesDir(null);
-                if (ext != null) candidates.add(ext);
+                File[] exts = ctx.getExternalFilesDirs(null);
+                if (exts != null) {
+                    for (File ext : exts) if (ext != null) candidates.add(ext);
+                }
                 File internal = ctx.getFilesDir();
                 if (internal != null) candidates.add(internal);
             }
@@ -114,7 +147,11 @@ public final class PickerIntentRouter {
                     if (dir == null) continue;
                     String key = dir.getCanonicalPath();
                     if (!seen.add(key)) continue;
-                    if (!dir.isDirectory() && !dir.mkdirs()) continue;
+                    if (!dir.isDirectory() && !dir.mkdirs()) {
+                        DIAG_WRITE_FAIL++;
+                        DIAG_LAST_ERROR = "mkdirs " + key;
+                        continue;
+                    }
                     File file = new File(dir, "bbx-diag.log");
                     if (file.length() > 512 * 1024) {
                         File old = new File(dir, "bbx-diag.log.old");
@@ -124,10 +161,60 @@ public final class PickerIntentRouter {
                         file.renameTo(old);
                     }
                     try (FileWriter writer = new FileWriter(file, true)) {
-                        writer.write(stamp + " " + line + "\n");
+                        writer.write(full + "\n");
+                        writer.flush();
                     }
-                } catch (Throwable ignored) {
+                    DIAG_WRITE_OK++;
+                } catch (Throwable t) {
+                    DIAG_WRITE_FAIL++;
+                    DIAG_LAST_ERROR = t.getClass().getSimpleName()
+                            + " " + dir + " " + t.getMessage();
                 }
+            }
+            // MediaStore Downloads channel (API 29+): system writes
+            // the real file, bypassing in-process IO redirection.
+            try {
+                Context ctx = BlackBoxCore.getContext();
+                if (ctx != null
+                        && android.os.Build.VERSION.SDK_INT >= 29) {
+                    Uri collection = MediaStore.Downloads
+                            .getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+                    Uri uri = null;
+                    try (Cursor c = ctx.getContentResolver().query(
+                            collection, new String[]{MediaStore.MediaColumns._ID},
+                            MediaStore.MediaColumns.DISPLAY_NAME + "=?",
+                            new String[]{"bbx-diag.log"}, null)) {
+                        if (c != null && c.moveToFirst()) {
+                            uri = android.content.ContentUris
+                                    .withAppendedId(collection, c.getLong(0));
+                        }
+                    }
+                    if (uri == null) {
+                        ContentValues values = new ContentValues();
+                        values.put(MediaStore.MediaColumns.DISPLAY_NAME,
+                                "bbx-diag.log");
+                        values.put(MediaStore.MediaColumns.MIME_TYPE,
+                                "text/plain");
+                        values.put(MediaStore.MediaColumns.RELATIVE_PATH,
+                                android.os.Environment.DIRECTORY_DOWNLOADS);
+                        uri = ctx.getContentResolver().insert(collection, values);
+                    }
+                    if (uri != null) {
+                        try (OutputStream out = ctx.getContentResolver()
+                                .openOutputStream(uri, "wa")) {
+                            if (out != null) {
+                                out.write((full + "\n")
+                                        .getBytes("UTF-8"));
+                                out.flush();
+                                DIAG_WRITE_OK++;
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                DIAG_WRITE_FAIL++;
+                DIAG_LAST_ERROR = "mediastore "
+                        + t.getClass().getSimpleName() + " " + t.getMessage();
             }
         }
     }
