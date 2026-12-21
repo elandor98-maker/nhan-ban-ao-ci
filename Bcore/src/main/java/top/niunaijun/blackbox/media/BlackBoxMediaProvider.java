@@ -136,8 +136,13 @@ public class BlackBoxMediaProvider extends ContentProvider {
     // copy; the real file is never exposed.
     // ------------------------------------------------------------------
 
-    /** Max real rows copied per collection query (item queries exempt). */
-    private static final int MAX_MIRROR_ROWS_PER_QUERY = 300;
+    /** Max real rows copied per collection query (item queries exempt).
+     * 1.28: 120, not 300 -- copying hundreds of full-size photos
+     * synchronously inside the guest's grid query stalls it past
+     * the point Facebook Lite gives up and shows a white grid.
+     * The first screenful is copied in page order; later rows keep
+     * _data=null and load by content URI / item query on select. */
+    private static final int MAX_MIRROR_ROWS_PER_QUERY = 120;
     /** LRU ceiling for one user's mirror cache. */
     private static final long MAX_MIRROR_CACHE_BYTES = 512L * 1024 * 1024;
     /**
@@ -148,9 +153,11 @@ public class BlackBoxMediaProvider extends ContentProvider {
      * or the per-query caps, so posting a chosen large video still
      * works. A cache hit is always handed out: it costs no copy.
      */
-    private static final long MAX_MIRROR_ITEM_BYTES_COLLECTION = 200L * 1024 * 1024;
-    /** New-copy byte budget per collection query; rest keep _data=null. */
-    private static final long MAX_MIRROR_COPY_BYTES_PER_QUERY = 256L * 1024 * 1024;
+    private static final long MAX_MIRROR_ITEM_BYTES_COLLECTION = 32L * 1024 * 1024;
+    /** New-copy byte budget per collection query; rest keep _data=null.
+     * 1.28: a few large videos used to exhaust the whole budget
+     * before any photo on the page got a mirror path. */
+    private static final long MAX_MIRROR_COPY_BYTES_PER_QUERY = 96L * 1024 * 1024;
     /**
      * Eviction/sibling cleanup never deletes a copy touched within
      * this window: a cursor handed out moments ago may still be read
@@ -387,21 +394,38 @@ public class BlackBoxMediaProvider extends ContentProvider {
         try {
             Cursor cursor = queryInternal(uri, projection, selection,
                     selectionArgs, sortOrder);
+            // Peek mirror stats before diagQuery consumes them.
+            DiagStats peekStats = DIAG_STATS.get();
             diagQuery(routeOf(uri, projection, selection), uri, projection,
                     sortOrder, startMs, cursor, null);
-            // 1.18 diagnosis: Facebook Lite's internal gallery was
-            // empty on the real phone (15/12) — show the row count
-            // each collection query actually returns.
+            // 1.28 diagnosis: one summary toast for grid-like
+            // collection queries (the LIMIT 1 cover query is known
+            // good and only flooded the toast queue in 1.27, hiding
+            // the grid query). Rows + mirror copied/cache/miss +
+            // first _data kind distinguish "0 rows returned" from
+            // "rows returned but _data null/discarded".
             try {
-                if (isCollectionUri(uri)) {
+                if (isCollectionUri(uri)
+                        && top.niunaijun.blackbox.fake.PickerIntentRouter.isDiagGuest()) {
                     int rows = cursor == null ? -1 : cursor.getCount();
-                    top.niunaijun.blackbox.fake.PickerIntentRouter.diag(
-                            "Ảnh truy vấn: " + rows + " dòng "
-                                    + uri.getPath()
-                                    + " | lọc=" + selection
-                                    + " | args=" + java.util.Arrays.toString(selectionArgs)
-                                    + " | xếp=" + sortOrder
-                                    + " | cột=" + java.util.Arrays.toString(projection));
+                    int[] limitOffset = parseLimitOffset(sortOrder);
+                    boolean coverQuery = limitOffset != null && limitOffset[0] == 1;
+                    if (!coverQuery) {
+                        top.niunaijun.blackbox.fake.PickerIntentRouter.diag(
+                                "Lưới ảnh: " + rows + " dòng "
+                                        + uri.getPath()
+                                        + " | thật=" + (peekStats != null ? peekStats.realRows : -1)
+                                        + " ảo=" + (peekStats != null ? peekStats.virtualRows : -1)
+                                        + " copy=" + (peekStats != null ? peekStats.copied : -1)
+                                        + " cache=" + (peekStats != null ? peekStats.cacheHit : -1)
+                                        + " miss=" + (peekStats != null ? peekStats.missReasons : null)
+                                        + " dataĐầu=" + (peekStats != null ? peekStats.firstDataKind : "?")
+                                        + "/" + (peekStats != null && peekStats.firstDataExists)
+                                        + " | lọc=" + selection
+                                        + " | args=" + java.util.Arrays.toString(selectionArgs)
+                                        + " | xếp=" + sortOrder
+                                        + " | cột=" + java.util.Arrays.toString(projection));
+                    }
                 }
             } catch (Throwable ignored) {
             }
@@ -615,7 +639,11 @@ public class BlackBoxMediaProvider extends ContentProvider {
         }
         int limit = queryArgs.getInt(ContentResolver.QUERY_ARG_LIMIT, -1);
         int offset = Math.max(0, queryArgs.getInt(ContentResolver.QUERY_ARG_OFFSET, 0));
-        if (limit >= 0) {
+        // 1.28: do not append a second LIMIT when the SQL sort
+        // order already carries one -- "date_added DESC LIMIT n
+        // LIMIT n" is an unsafe sort, which silently replaced the
+        // guest's ordering/limit on the real side.
+        if (limit >= 0 && parseLimitOffset(sortOrder) == null) {
             sortOrder = (sortOrder == null ? "" : sortOrder + " ")
                     + "LIMIT " + limit + (offset > 0 ? " OFFSET " + offset : "");
         }
@@ -1527,7 +1555,18 @@ public class BlackBoxMediaProvider extends ContentProvider {
         }
         if (projection != null) {
             for (String column : projection) {
-                if (column != null && column.contains("(")) {
+                // 1.28: only a real aggregate makes this an album
+                // query. Any "(" used to route a plain grid query
+                // whose projection carries an expression (CASE /
+                // CAST / strftime ...) into mergeBucketRows, which
+                // returns one row per album -- Facebook Lite's grid
+                // then shows white/empty and taps select nothing,
+                // while the album dropdown (a true bucket query)
+                // and the LIMIT 1 cover query both look fine.
+                if (column != null && isCountColumn(column)) {
+                    return true;
+                }
+                if (column != null && DATA_EXPR.matcher(column).matches()) {
                     return true;
                 }
             }
@@ -3561,6 +3600,29 @@ public class BlackBoxMediaProvider extends ContentProvider {
                         sourceSort);
             }
         }
+        if (realCursor == null && selection != null) {
+            // 1.28: stripUnsafeClauses can also fail outright
+            // (placeholder/arg mismatch, unsafe clause spanning a
+            // top-level OR, unknown column the real provider
+            // rejects). Falling back to the empty virtual library
+            // is what leaves the guest grid white while albums
+            // show real covers. The guest already holds (fake)
+            // media permission and could enumerate this collection
+            // unfiltered, and _data served is only ever a mirror
+            // path, so retry with just the media-type filter for
+            // Files (none for Images/Video) before giving up.
+            String fallbackSelection = BlackBoxMediaContract.isFilesUri(uri)
+                    ? "media_type IN (1, 3)" : null;
+            Slog.w(TAG, "query: retrying real collection unfiltered "
+                    + "after selection rejection band=" + idBand(uri));
+            if (top.niunaijun.blackbox.fake.PickerIntentRouter.isDiagGuest()) {
+                top.niunaijun.blackbox.fake.PickerIntentRouter.diag(
+                        "Ảnh lọc bị chặn hết, thử lại không lọc");
+            }
+            realCursor = queryRealMediaStore(uri,
+                    sanitizeProjection(augmented), fallbackSelection,
+                    null, sourceSort);
+        }
         if (realCursor == null) {
             // Host lacks media permission or the real provider rejected the
             // query: keep the pre-1.11 virtual-only behavior rather than
@@ -4065,6 +4127,18 @@ public class BlackBoxMediaProvider extends ContentProvider {
         int end = limit >= 0
                 ? (int) Math.min(rows.size(), (long) offset + limit)
                 : rows.size();
+        if (limit < 0 && !forceMirror && isCollectionUri(uri)
+                && end - start > 600) {
+            // 1.28: a no-LIMIT grid query over the whole library
+            // was materialized into one MatrixCursor; past the
+            // Binder cursor window (~2MB) the guest gets a failed/
+            // empty cursor and shows a white grid, while LIMIT 1
+            // cover and few-row album queries work. The real
+            // MediaStore cursor is windowed lazily; ours is not.
+            // 600 newest rows (already sorted) beat an empty grid;
+            // guests that page with LIMIT/OFFSET are unaffected.
+            end = start + 600;
+        }
         if (end < start) {
             end = start;
         }
@@ -4146,15 +4220,28 @@ public class BlackBoxMediaProvider extends ContentProvider {
             nullNonMirroredRealNames(pageRows);
             return stats;
         }
-        // 1.13 copy priority: newest first (datetaken, else date_added,
-        // else date_modified) regardless of the guest's sort order --
-        // a name/oldest-first sort previously starved the newest rows
-        // (the ones on screen) behind the per-query caps. Page order
-        // handed to the guest is unchanged; only copy order moves.
+        // 1.28 copy priority: page order, images before videos.
+        // Newest-first (1.13) starved the first screenful whenever
+        // the guest sorted oldest/name-first, and a few large
+        // videos at the top exhausted the byte budget before any
+        // photo got a mirror path -- rows with _data=null are
+        // discarded by Facebook Lite's grid. Page order handed to
+        // the guest is unchanged; only copy order moves.
+        final Map<Row, Integer> pageOrder = new java.util.IdentityHashMap<>();
+        for (int i = 0; i < eligible.size(); i++) {
+            pageOrder.put(eligible.get(i), i);
+        }
         Collections.sort(eligible, new Comparator<Row>() {
             @Override
             public int compare(Row left, Row right) {
-                return Long.compare(copyPriorityKey(right), copyPriorityKey(left));
+                boolean leftVideo = left.mimeType != null
+                        && left.mimeType.startsWith("video/");
+                boolean rightVideo = right.mimeType != null
+                        && right.mimeType.startsWith("video/");
+                if (leftVideo != rightVideo) {
+                    return leftVideo ? 1 : -1;
+                }
+                return Integer.compare(pageOrder.get(left), pageOrder.get(right));
             }
         });
         // One lock for the whole page: materialize + evict must not

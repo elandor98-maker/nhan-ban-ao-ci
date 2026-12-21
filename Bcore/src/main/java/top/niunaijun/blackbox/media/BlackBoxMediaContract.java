@@ -290,7 +290,10 @@ public final class BlackBoxMediaContract {
         for (String function : new String[]{
                 "abs", "coalesce", "ifnull", "nullif", "length", "lower",
                 "upper", "substr", "round", "typeof", "hex", "trim",
-                "count", "max", "min"}) {
+                "count", "max", "min",
+                // 1.28: date/string helpers gallery queries use;
+                // sensitive columns inside them stay rejected.
+                "strftime", "date", "time", "replace", "instr"}) {
             SELECTION_FUNCTIONS.add(function);
         }
         for (String column : new String[]{
@@ -317,7 +320,9 @@ public final class BlackBoxMediaContract {
                 "parent", "format", "storage_id", "is_private",
                 "picasa_id", "mini_thumb_magic", "is_hdr", "is_drm",
                 "exposure_time", "f_number", "iso", "focal_length",
-                "scene_capture_type"}) {
+                "scene_capture_type",
+                // 1.28: remaining plain MediaStore metadata columns.
+                "special_format", "is_thumbnail"}) {
             SELECTION_COLUMNS.add(column);
         }
         for (String table : new String[]{
