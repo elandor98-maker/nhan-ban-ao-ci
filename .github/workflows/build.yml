@@ -26,7 +26,7 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          echo "$KEYSTORE_B64" | base64 -d > keystore.jks
+          echo "$KEYSTORE_B64" | base64 -d > app/keystore.jks
           {
             echo "KEYSTORE_FILE=keystore.jks"
             echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
