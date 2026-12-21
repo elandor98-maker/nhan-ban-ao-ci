@@ -68,7 +68,13 @@ public final class PickerIntentRouter {
     }
 
     public static void diag(String message) {
-        if (true) return; // 1.21: diagnosis toasts off, FB like outside
+        // 1.26: diag toasts back ON for FB guests only (isDiagGuest
+        // gates callers): 1.25 on-device Photo -> Allow -> album list
+        // with real thumbnails but a completely white/empty grid, and
+        // the rationale dialog returns on the next Photo tap. Logcat
+        // is flooded (last-2000-lines window), so the toast row-count
+        // / selection evidence is the only readable channel. Remove
+        // once the grid shows selectable photos on the real phone.
         try {
             long now = System.currentTimeMillis();
             Long last = DIAG_LAST.get(message);
