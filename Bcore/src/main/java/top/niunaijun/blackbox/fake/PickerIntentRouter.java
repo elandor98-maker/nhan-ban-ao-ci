@@ -10,6 +10,10 @@ import android.os.Handler;
 import android.os.Looper;
 import android.widget.Toast;
 
+import java.io.File;
+import java.io.FileWriter;
+import java.text.SimpleDateFormat;
+import java.util.Date;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -62,6 +66,43 @@ public final class PickerIntentRouter {
     // for ~12s, and every ordinary diag is dropped meanwhile.
     private static volatile long DIAG_PRIORITY_UNTIL = 0L;
     private static volatile Toast DIAG_CURRENT = null;
+
+    /**
+     * 1.30: append-only diag log file in the HOST app-specific
+     * external dir (Android/data/<host>/files/bbx-diag.log), readable
+     * over adb/bg_shell without root. Toasts proved unreliable for
+     * the grid query (1.29: priority toast never appeared -- the
+     * provider process gate/context differs from the guest), so
+     * every media query now also lands here, unsampled, capped by
+     * rotation at ~512KB. Diag only; remove with the toasts.
+     */
+    private static final Object DIAG_FILE_LOCK = new Object();
+
+    public static void diagFile(String line) {
+        try {
+            Context ctx = BlackBoxCore.getContext();
+            if (ctx == null) return;
+            File dir = ctx.getExternalFilesDir(null);
+            if (dir == null) dir = ctx.getFilesDir();
+            if (dir == null) return;
+            synchronized (DIAG_FILE_LOCK) {
+                File file = new File(dir, "bbx-diag.log");
+                if (file.length() > 512 * 1024) {
+                    File old = new File(dir, "bbx-diag.log.old");
+                    //noinspection ResultOfMethodCallIgnored
+                    old.delete();
+                    //noinspection ResultOfMethodCallIgnored
+                    file.renameTo(old);
+                }
+                String stamp = new SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
+                        .format(new Date());
+                try (FileWriter writer = new FileWriter(file, true)) {
+                    writer.write(stamp + " " + line + "\n");
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
 
     public static boolean isDiagGuest() {
         try {
