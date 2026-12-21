@@ -230,6 +230,82 @@ object InstanceStore {
         }
     }
 
+    /**
+     * Nhan Ban Ao 1.37: every recorded link of EVERY space, keyed by
+     * the display space that recorded it. Space-restore evidence must
+     * not depend on core.users (that is exactly what went missing on
+     * device: users=[0], 6 nick clones invisible), so this scans the
+     * prefs keys directly instead of iterating known spaces.
+     */
+    fun getAllLinks(): Map<Int, List<Pair<String, Int>>> {
+        return try {
+            val result = LinkedHashMap<Int, List<Pair<String, Int>>>()
+            for (key in prefs.all.keys) {
+                if (!key.startsWith(LINKS_PREFIX)) continue
+                val displayUid = key.removePrefix(LINKS_PREFIX).toIntOrNull() ?: continue
+                val links = getLinks(displayUid)
+                if (links.isNotEmpty()) result[displayUid] = links
+            }
+            result
+        } catch (e: Exception) {
+            Log.e(TAG, "getAllLinks failed: ${e.message}")
+            emptyMap()
+        }
+    }
+
+    /**
+     * Nhan Ban Ao 1.37: every saved grid-order entry key of every
+     * space (GridOrder<uid> + GridOrderMerged), for space-restore
+     * evidence. "pkg@uid" keys name instances in spaces core may no
+     * longer list.
+     */
+    fun getAllGridOrderKeys(): List<String> {
+        return try {
+            val result = mutableListOf<String>()
+            for (key in prefs.all.keys) {
+                if (!key.startsWith(GRID_ORDER_PREFIX)) continue
+                val raw = prefs.getString(key, null) ?: continue
+                result.addAll(raw.split(",").map { it.trim() }.filter { it.isNotEmpty() })
+            }
+            result
+        } catch (e: Exception) {
+            Log.e(TAG, "getAllGridOrderKeys failed: ${e.message}")
+            emptyList()
+        }
+    }
+
+    /**
+     * Nhan Ban Ao 1.37: every (package, userId) with recorded session
+     * evidence (verdict / last-activity keys in the verdict prefs).
+     * A clone that was opened leaves one of these even when it has
+     * no custom name and no grid-order entry — space-restore
+     * evidence independent of core.users.
+     */
+    fun getAllVerdictInstances(): Set<Pair<String, Int>> {
+        return try {
+            val prefs = verdictPrefs() ?: return emptySet()
+            val result = LinkedHashSet<Pair<String, Int>>()
+            for (key in prefs.all.keys) {
+                val rest = when {
+                    key.startsWith(VERDICT_PREFIX) -> key.removePrefix(VERDICT_PREFIX)
+                    key.startsWith(LAST_ACTIVITY_PREFIX) ->
+                        key.removePrefix(LAST_ACTIVITY_PREFIX)
+                    key.startsWith(LAST_RESUMED_PREFIX) ->
+                        key.removePrefix(LAST_RESUMED_PREFIX)
+                    else -> continue
+                }
+                val splitAt = rest.lastIndexOf('_')
+                if (splitAt <= 0) continue
+                val userId = rest.substring(splitAt + 1).toIntOrNull() ?: continue
+                result.add(rest.substring(0, splitAt) to userId)
+            }
+            result
+        } catch (e: Exception) {
+            Log.e(TAG, "getAllVerdictInstances failed: ${e.message}")
+            emptySet()
+        }
+    }
+
     // ---------------- per-instance notification switch (1.4) ----------------
 
     /** Default is OFF: an instance only counts as ON when its key is stored. */

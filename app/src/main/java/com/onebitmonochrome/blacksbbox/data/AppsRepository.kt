@@ -749,12 +749,117 @@ class AppsRepository {
         Log.i(TAG, "grid $line")
     }
 
+    /**
+     * Nhan Ban Ao 1.37: restore spaces core no longer lists.
+     *
+     * On device (1.36 toast): users=[0] total=2 restored=0 — the 6
+     * nick clones live in other virtual users, and every core query
+     * is gated on the user existing (isInstalled /
+     * getInstalledApplications return false/empty for a missing
+     * user), so card-level restore alone could not revive them and
+     * the link prune below would even delete their link records.
+     * The space registry itself (user.conf) is what lost them.
+     *
+     * Evidence that a uid was a real space, gathered WITHOUT
+     * trusting core.users: custom names, saved grid-order keys of
+     * every space, recorded links of every space, session-verdict
+     * records, and non-empty on-disk instance dirs (data/user,
+     * data/user_de, external Android/data). Any uid with such
+     * evidence that core does not list is re-registered via
+     * createUser (which persists it back into user.conf); package
+     * settings and instance data on disk are untouched, so the
+     * clones become listable/launchable again exactly as they were.
+     * Returns the uids actually restored.
+     */
+    private fun restoreMissingSpaces(): Set<Int> {
+        val core = BlackBoxCore.get()
+        val known = core.users.map { it.id }.toSet()
+        // uid -> evidence descriptions (for the diag line)
+        val evidence = LinkedHashMap<Int, MutableSet<String>>()
+        fun note(uid: Int, what: String) {
+            if (uid < 0 || uid in known) return
+            evidence.getOrPut(uid) { mutableSetOf() }.add(what)
+        }
+        try {
+            for ((key, _) in InstanceStore.getAllCustomNames()) note(key.second, "name:${key.first}")
+            for (key in InstanceStore.getAllGridOrderKeys()) {
+                val at = key.lastIndexOf('@')
+                if (at <= 0) continue
+                val uid = key.substring(at + 1).toIntOrNull() ?: continue
+                note(uid, "order:${key.substring(0, at)}")
+            }
+            for ((_, links) in InstanceStore.getAllLinks()) {
+                for ((pkg, targetUid) in links) note(targetUid, "link:$pkg")
+            }
+            for ((pkg, uid) in InstanceStore.getAllVerdictInstances()) note(uid, "verdict:$pkg")
+            // On-disk instance dirs, incl. uid dirs core does not list.
+            val diskRoots = mutableListOf<File>()
+            try {
+                BEnvironment.getUserDir(0).parentFile?.let { diskRoots.add(it) }
+                BEnvironment.getDeDataDir("x", 0).parentFile?.parentFile?.let { diskRoots.add(it) }
+                BEnvironment.getExternalUserDir(0).parentFile?.let { diskRoots.add(it) }
+            } catch (e: Exception) {
+                gridDiag("restore disk roots failed: ${e.message}")
+            }
+            for (root in diskRoots) {
+                val uidDirs = try { root.listFiles() } catch (e: Exception) { null }
+                for (uidDir in uidDirs ?: emptyArray()) {
+                    val uid = uidDir.name.toIntOrNull() ?: continue
+                    if (!uidDir.isDirectory || uid in known) continue
+                    // data/user/<uid>/<pkg> directly; external layout
+                    // is storage/emulated/<uid>/Android/data/<pkg>.
+                    val pkgParents = listOf(
+                            uidDir,
+                            File(uidDir, "Android/data")
+                    )
+                    for (parent in pkgParents) {
+                        val pkgDirs = try { parent.listFiles() } catch (e: Exception) { null }
+                        for (pkgDir in pkgDirs ?: emptyArray()) {
+                            val pkg = pkgDir.name
+                            if (!pkgDir.isDirectory || !pkg.contains('.')) continue
+                            if (pkg == "com.onebitmonochrome.blackboxgallery" ||
+                                            pkg == "vn.nhanban.ao") continue
+                            val children = try { pkgDir.listFiles() } catch (e: Exception) { null }
+                            if (children != null && children.isNotEmpty()) {
+                                note(uid, "disk:$pkg")
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            gridDiag("restore evidence scan failed: ${e.message}")
+        }
+        if (evidence.isEmpty()) return emptySet()
+        gridDiag("restore evidence users=$known missing=${evidence.mapValues { it.value }}")
+        val restored = mutableSetOf<Int>()
+        for (uid in evidence.keys.sorted()) {
+            try {
+                core.createUser(uid)
+                if (core.users.any { it.id == uid }) {
+                    restored.add(uid)
+                    gridDiag("restored space $uid evidence=${evidence[uid]}")
+                } else {
+                    gridDiag("restore space $uid FAILED users=${core.users.map { it.id }}")
+                }
+            } catch (e: Exception) {
+                gridDiag("restore space $uid error: ${e.message}")
+            }
+        }
+        return restored
+    }
+
     private fun appendLinkedInstances(displayUserId: Int, appInfoList: MutableList<AppInfo>): Boolean {
         try {
             val core = BlackBoxCore.get()
+            // 1.37: re-register spaces core lost BEFORE pruning
+            // links / listing apps — both are gated on the user
+            // existing, so running them first destroys evidence
+            // (link prune) and hides every clone in those spaces.
+            val restoredSpaces = restoreMissingSpaces()
             // The trailing "next space" page is not a real space yet —
             // it keeps its plain empty grid, as before.
-            gridDiag("load display=$displayUserId users=${core.users.map { it.id }} native=${appInfoList.map { it.packageName }}")
+            gridDiag("load display=$displayUserId users=${core.users.map { it.id }} restoredSpaces=$restoredSpaces native=${appInfoList.map { it.packageName }}")
             if (core.users.none { it.id == displayUserId }) {
                 gridDiag("display space not in users, linked skipped")
                 return true
@@ -897,8 +1002,10 @@ class AppsRepository {
                     val pkg = key.substring(0, at)
                     if ((pkg to uid) !in candidates) candidates[pkg to uid] = customNames[pkg to uid] ?: pkg
                 }
-                for (uid in core.users.map { it.id }) {
-                    for ((pkg, targetUid) in InstanceStore.getLinks(uid)) {
+                // 1.37: links of every space, not only spaces core
+                // currently lists (a lost space's links are evidence).
+                for ((_, links) in InstanceStore.getAllLinks()) {
+                    for ((pkg, targetUid) in links) {
                         if ((pkg to targetUid) !in candidates) candidates[pkg to targetUid] =
                                 customNames[pkg to targetUid] ?: pkg
                     }
@@ -1015,7 +1122,7 @@ class AppsRepository {
             try {
                 top.niunaijun.blackbox.fake.PickerIntentRouter.diagPriority(
                         "Lưới: total=${appInfoList.size} restored=$restored " +
-                                "users=${core.users.map { it.id }} failed=$failedUserIds " +
+                                "users=${core.users.map { it.id }} restoredSpaces=$restoredSpaces failed=$failedUserIds " +
                                 "diag=${top.niunaijun.blackbox.fake.PickerIntentRouter.diagFileStatus()}")
             } catch (e: Exception) {
                 Log.w(TAG, "grid toast failed: ${e.message}")
