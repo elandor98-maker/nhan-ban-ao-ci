@@ -468,7 +468,47 @@ public class BaseInstrumentationDelegate extends Instrumentation {
             }
         } catch (Throwable ignored) {
         }
-        if (intent.getComponent() != null) {
+        // 1.33: FB main (com.facebook.katana) launches its logged-out
+        // Bloks screen with an explicit component whose package is
+        // missing/foreign and intent package null ("Mở: null
+        // comp=FbExperimentalLoggedOutBloksActivity type=null
+        // pkg=null" on the real phone) -- the box then cannot
+        // resolve it and the clone fails to open. Rebind FB-family
+        // classes to the guest package when that activity exists in
+        // the guest; if the named activity is absent from the guest
+        // (split not loaded), fall back to the guest launcher.
+        try {
+            ComponentName comp = intent.getComponent();
+            if (comp != null) {
+                String guest = BActivityThread.getAppPackageName();
+                int uid = BActivityThread.getUserId();
+                String cls = comp.getClassName();
+                boolean fbClass = cls != null && (cls.startsWith("com.facebook.")
+                        || cls.startsWith("Fb"));
+                if (guest != null && fbClass
+                        && !guest.equals(comp.getPackageName())) {
+                    ComponentName candidate = new ComponentName(guest, cls);
+                    if (BlackBoxCore.getBPackageManager().getActivityInfo(
+                            candidate, PackageManager.GET_META_DATA, uid) != null) {
+                        intent.setComponent(candidate);
+                        intent.setPackage(guest);
+                    }
+                }
+                comp = intent.getComponent();
+                if (guest != null && guest.equals(comp.getPackageName())
+                        && BlackBoxCore.getBPackageManager().getActivityInfo(
+                                comp, PackageManager.GET_META_DATA, uid) == null) {
+                    Intent launch = BlackBoxCore.getBPackageManager()
+                            .getLaunchIntentForPackage(guest, uid);
+                    if (launch != null && launch.getComponent() != null
+                            && !launch.getComponent().equals(comp)) {
+                        intent.setComponent(launch.getComponent());
+                        intent.setPackage(guest);
+                    }
+                }
+                return;
+            }
+        } catch (Throwable ignored) {
             return;
         }
 
