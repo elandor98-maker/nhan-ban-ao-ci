@@ -79,39 +79,56 @@ public final class PickerIntentRouter {
     private static final Object DIAG_FILE_LOCK = new Object();
 
     public static void diagFile(String line) {
+        // 1.32: write to EVERY distinct candidate dir, not just the
+        // first that exists. 1.31 explicit raw host path produced no
+        // new lines on device (log tail stayed at the 1.30 stamp):
+        // the dir existed so the getExternalFilesDir fallback never
+        // ran, while the raw-path append itself failed silently
+        // (scoped-storage FUSE / guest IO redirection). Writing all
+        // candidates costs nothing at diag volume and guarantees
+        // the provider-process file (getExternalFilesDir, the path
+        // that worked in 1.30) always gets the line.
+        String stamp = new SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
+                .format(new Date());
+        java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
+        java.util.List<File> candidates = new java.util.ArrayList<>();
         try {
-            // 1.31: explicit HOST external dir first. 1.30 log had
-            // 32 provider lines, 0 stub: in the guest process
-            // getContext()/getExternalFilesDir() is virtualized to
-            // the guest tree (or null), so stub lines landed
-            // elsewhere. The host path is the same file the
-            // provider process writes and adb/Files can read.
-            File dir = new File(android.os.Environment
+            candidates.add(new File(android.os.Environment
                     .getExternalStorageDirectory(),
-                    "Android/data/" + BlackBoxCore.getHostPkg() + "/files");
-            if (!dir.isDirectory() && !dir.mkdirs()) {
-                Context ctx = BlackBoxCore.getContext();
-                if (ctx == null) return;
-                dir = ctx.getExternalFilesDir(null);
-                if (dir == null) dir = ctx.getFilesDir();
-                if (dir == null) return;
-            }
-            synchronized (DIAG_FILE_LOCK) {
-                File file = new File(dir, "bbx-diag.log");
-                if (file.length() > 512 * 1024) {
-                    File old = new File(dir, "bbx-diag.log.old");
-                    //noinspection ResultOfMethodCallIgnored
-                    old.delete();
-                    //noinspection ResultOfMethodCallIgnored
-                    file.renameTo(old);
-                }
-                String stamp = new SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
-                        .format(new Date());
-                try (FileWriter writer = new FileWriter(file, true)) {
-                    writer.write(stamp + " " + line + "\n");
-                }
+                    "Android/data/" + BlackBoxCore.getHostPkg() + "/files"));
+        } catch (Throwable ignored) {
+        }
+        try {
+            Context ctx = BlackBoxCore.getContext();
+            if (ctx != null) {
+                File ext = ctx.getExternalFilesDir(null);
+                if (ext != null) candidates.add(ext);
+                File internal = ctx.getFilesDir();
+                if (internal != null) candidates.add(internal);
             }
         } catch (Throwable ignored) {
+        }
+        synchronized (DIAG_FILE_LOCK) {
+            for (File dir : candidates) {
+                try {
+                    if (dir == null) continue;
+                    String key = dir.getCanonicalPath();
+                    if (!seen.add(key)) continue;
+                    if (!dir.isDirectory() && !dir.mkdirs()) continue;
+                    File file = new File(dir, "bbx-diag.log");
+                    if (file.length() > 512 * 1024) {
+                        File old = new File(dir, "bbx-diag.log.old");
+                        //noinspection ResultOfMethodCallIgnored
+                        old.delete();
+                        //noinspection ResultOfMethodCallIgnored
+                        file.renameTo(old);
+                    }
+                    try (FileWriter writer = new FileWriter(file, true)) {
+                        writer.write(stamp + " " + line + "\n");
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
         }
     }
 

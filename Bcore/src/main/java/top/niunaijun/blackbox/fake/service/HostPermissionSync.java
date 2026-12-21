@@ -138,8 +138,21 @@ final class HostPermissionSync {
             case "android.permission.WRITE_EXTERNAL_STORAGE":
                 // Scoped storage: saving/reading media as the host needs no
                 // legacy write grant on Android 10+; media read is enough.
+                // 1.32: partial-access grants count too. On device the
+                // host (targetSdk 28) holds READ_MEDIA_VISUAL_USER_SELECTED
+                // (pm grant) but neither READ_MEDIA_IMAGES nor legacy
+                // READ_EXTERNAL_STORAGE, so FB Lite's legacy storage check
+                // answered DENIED: its "allow storage" rationale re-showed
+                // every Photo tap and the grid stayed empty even though
+                // the request callback delivered granted [0,0,0] and the
+                // media query returned 31 rows. The provider serves the
+                // real library as the host either way, so any media-read
+                // grant the host holds satisfies the legacy check.
                 return hostHasPermissionDirect("android.permission.READ_MEDIA_IMAGES")
                         || hostHasPermissionDirect("android.permission.READ_MEDIA_VIDEO")
+                        || hostHasPermissionDirect("android.permission.READ_MEDIA_VISUAL_USER_SELECTED")
+                        || hostHasPermissionDirect("android.permission.READ_MEDIA_IMAGES_USER_SELECTED")
+                        || hostHasPermissionDirect("android.permission.READ_MEDIA_VIDEO_USER_SELECTED")
                         || hostHasPermissionDirect("android.permission.READ_EXTERNAL_STORAGE");
             case "android.permission.READ_MEDIA_VISUAL_USER_SELECTED":
                 return hostHasPermissionDirect("android.permission.READ_MEDIA_IMAGES")
@@ -156,6 +169,7 @@ final class HostPermissionSync {
                 // grant is enough, never block the photo flow on this.
                 return hostHasPermissionDirect("android.permission.READ_MEDIA_IMAGES")
                         || hostHasPermissionDirect("android.permission.READ_MEDIA_VIDEO")
+                        || hostHasPermissionDirect("android.permission.READ_MEDIA_VISUAL_USER_SELECTED")
                         || hostHasPermissionDirect("android.permission.READ_EXTERNAL_STORAGE");
             default:
                 return false;

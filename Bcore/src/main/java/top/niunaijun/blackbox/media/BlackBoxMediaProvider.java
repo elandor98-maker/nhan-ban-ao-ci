@@ -2033,6 +2033,45 @@ public class BlackBoxMediaProvider extends ContentProvider {
     }
 
     /**
+     * 1.32: collection cursors also carry the safe picker columns
+     * guests commonly read by name from the same cursor even when
+     * they did not project them (FB Lite projects only
+     * bucket_display_name/_id/media_type, then groups/sorts/loads
+     * thumbnails in memory; a getColumnIndex("bucket_id") returning
+     * -1 or a null date/mime can drop every row). Appended after
+     * the guest's own columns, so index-based readers of the
+     * projected columns are unaffected. All values already flow
+     * through augmentedProjection/materialize; bucket_id is the
+     * folder hash every picker normally receives, no path leaks
+     * (relative_path/_display_name stay mirror-rewritten/null).
+     */
+    private static String[] ensurePickerColumns(String[] columns) {
+        String[] extra = {
+                BlackBoxMediaContract.COL_BUCKET_ID,
+                BlackBoxMediaContract.COL_DATE_ADDED,
+                BlackBoxMediaContract.COL_DATE_TAKEN,
+                BlackBoxMediaContract.COL_MIME_TYPE,
+                BlackBoxMediaContract.COL_WIDTH,
+                BlackBoxMediaContract.COL_HEIGHT,
+                BlackBoxMediaContract.COL_DURATION,
+        };
+        List<String> ensured = new ArrayList<>(Arrays.asList(columns));
+        for (String need : extra) {
+            boolean present = false;
+            for (String column : ensured) {
+                if (need.equalsIgnoreCase(baseColumnName(column))) {
+                    present = true;
+                    break;
+                }
+            }
+            if (!present) {
+                ensured.add(need);
+            }
+        }
+        return ensured.toArray(new String[0]);
+    }
+
+    /**
      * Projection actually sent to a source: the guest's columns plus _id and
      * date_modified, which merging needs for id offsetting and sorting even
      * when the guest did not ask for them.
@@ -3621,7 +3660,7 @@ public class BlackBoxMediaProvider extends ContentProvider {
     private Cursor queryMergedCollection(Uri uri, String[] projection, String selection,
                                          String[] selectionArgs, String sortOrder,
                                          int userId, boolean includeVirtual) {
-        String[] columns = ensureDataColumn(columnsOf(projection));
+        String[] columns = ensurePickerColumns(ensureDataColumn(columnsOf(projection)));
         String[] augmented = augmentedProjection(columns, uri);
         // Sources get LIMIT (limit + offset) with no OFFSET; the real
         // LIMIT/OFFSET is applied once on the merged rows in finishMerged.
