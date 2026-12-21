@@ -126,6 +126,41 @@ public class VirtualMediaProviderStub extends ClassInvocationStub implements BCo
         boolean sampled = loggable && shouldLogDiag(methodName);
         try {
             Object result = invokeBase(method, args);
+            // 1.30: guest-side file log of EVERY media query (shape
+            // + row count), so a grid query that never reaches the
+            // provider is distinguishable from one returning 0 rows.
+            if ("query".equals(methodName)) {
+                try {
+                    StringBuilder shape = new StringBuilder();
+                    if (args != null) {
+                        for (Object arg : args) {
+                            if (arg instanceof String[]) {
+                                shape.append(" arr=").append(java.util.Arrays.toString((String[]) arg));
+                            } else if (arg instanceof Bundle) {
+                                Bundle bundle = (Bundle) arg;
+                                shape.append(" bundleKeys=").append(bundle.keySet());
+                                for (String key : bundle.keySet()) {
+                                    Object value = bundle.get(key);
+                                    shape.append(" ").append(key).append("=")
+                                            .append(value instanceof String[]
+                                                    ? java.util.Arrays.toString((String[]) value)
+                                                    : String.valueOf(value));
+                                }
+                            } else if (arg instanceof String) {
+                                shape.append(" str=").append(arg);
+                            }
+                        }
+                    }
+                    top.niunaijun.blackbox.fake.PickerIntentRouter.diagFile(
+                            "stub query seg=" + segmentShape(uriArg)
+                            + " rows=" + (result instanceof Cursor
+                                    ? ((Cursor) result).getCount() : -1)
+                            + " cols=" + (result instanceof Cursor
+                                    ? java.util.Arrays.toString(((Cursor) result).getColumnNames()) : "null")
+                            + shape);
+                } catch (Throwable ignored) {
+                }
+            }
             if (sampled) {
                 // Diag: method + sanitised segment shape only --
                 // never the item id, file name, mode/mime verbatim
@@ -146,6 +181,11 @@ public class VirtualMediaProviderStub extends ClassInvocationStub implements BCo
             }
             return result;
         } catch (Throwable e) {
+            if ("query".equals(methodName)) {
+                top.niunaijun.blackbox.fake.PickerIntentRouter.diagFile(
+                        "stub query EX seg=" + segmentShape(uriArg)
+                        + " " + e.getClass().getSimpleName());
+            }
             if (loggable) {
                 Slog.i("BBXMediaDiag", "stub " + methodName
                         + " seg=" + segmentShape(uriArg)
