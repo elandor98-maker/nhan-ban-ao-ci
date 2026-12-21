@@ -396,6 +396,31 @@ public class BlackBoxMediaProvider extends ContentProvider {
                     selectionArgs, sortOrder);
             // Peek mirror stats before diagQuery consumes them.
             DiagStats peekStats = DIAG_STATS.get();
+            // 1.30: unsampled file log of EVERY query, every route,
+            // incl. calling/app package -- 1.29 priority toast never
+            // appeared, so either the grid query never reaches this
+            // provider or isDiagGuest() is false in this process.
+            try {
+                top.niunaijun.blackbox.fake.PickerIntentRouter.diagFile(
+                        "provider query route=" + routeOf(uri, projection, selection)
+                        + " path=" + uri.getPath()
+                        + " rows=" + (cursor == null ? -1 : cursor.getCount())
+                        + " calling=" + getCallingPackage()
+                        + " app=" + top.niunaijun.blackbox.app.BActivityThread.getAppPackageName()
+                        + " diagGuest=" + top.niunaijun.blackbox.fake.PickerIntentRouter.isDiagGuest()
+                        + " real=" + (peekStats != null ? peekStats.realRows : -1)
+                        + " virtual=" + (peekStats != null ? peekStats.virtualRows : -1)
+                        + " copy=" + (peekStats != null ? peekStats.copied : -1)
+                        + " cache=" + (peekStats != null ? peekStats.cacheHit : -1)
+                        + " miss=" + (peekStats != null ? peekStats.missReasons : null)
+                        + " dataDau=" + (peekStats != null ? peekStats.firstDataKind : "?")
+                        + "/" + (peekStats != null && peekStats.firstDataExists)
+                        + " loc=" + selection
+                        + " args=" + java.util.Arrays.toString(selectionArgs)
+                        + " xep=" + sortOrder
+                        + " cot=" + java.util.Arrays.toString(projection));
+            } catch (Throwable ignored) {
+            }
             diagQuery(routeOf(uri, projection, selection), uri, projection,
                     sortOrder, startMs, cursor, null);
             // 1.28 diagnosis: one summary toast for grid-like
@@ -410,9 +435,11 @@ public class BlackBoxMediaProvider extends ContentProvider {
                 // white grid could not be told apart from a query
                 // that never reached this provider. Priority toast
                 // owns the queue ~12s (permission chatter dropped).
-                if ((isCollectionUri(uri) || isThumbnailsCollectionUri(uri)
-                        || isDownloadsCollectionUri(uri))
-                        && top.niunaijun.blackbox.fake.PickerIntentRouter.isDiagGuest()) {
+                // 1.30: no isDiagGuest() gate -- in the provider
+                // process getAppPackageName() may be the host, which
+                // would silently suppress every grid toast (1.29).
+                if (isCollectionUri(uri) || isThumbnailsCollectionUri(uri)
+                        || isDownloadsCollectionUri(uri)) {
                     int rows = cursor == null ? -1 : cursor.getCount();
                     int[] limitOffset = parseLimitOffset(sortOrder);
                     boolean coverQuery = limitOffset != null && limitOffset[0] == 1;
@@ -440,6 +467,10 @@ public class BlackBoxMediaProvider extends ContentProvider {
         } catch (RuntimeException e) {
             diagQuery(routeOf(uri, projection, selection), uri, projection,
                     sortOrder, startMs, null, e);
+            top.niunaijun.blackbox.fake.PickerIntentRouter.diagFile(
+                    "provider query EX route=" + routeOf(uri, projection, selection)
+                    + " path=" + uri.getPath() + " " + e.getClass().getSimpleName()
+                    + " loc=" + selection + " xep=" + sortOrder);
             throw e;
         }
     }
@@ -569,6 +600,15 @@ public class BlackBoxMediaProvider extends ContentProvider {
                 }
             }
         }
+        // 1.30: bundle-form entry, every call (FB targets API 26+,
+        // so the grid query most likely arrives here first).
+        top.niunaijun.blackbox.fake.PickerIntentRouter.diagFile(
+                "provider bundle-query path=" + uri.getPath()
+                + " keys=" + queryArgs.keySet()
+                + " loc=" + selection
+                + " args=" + java.util.Arrays.toString(selectionArgs)
+                + " xep=" + sortOrder
+                + " cot=" + java.util.Arrays.toString(projection));
         String groupBy = queryArgs.getString(ContentResolver.QUERY_ARG_SQL_GROUP_BY);
         if (groupBy != null && isCollectionUri(uri)) {
             long bundleStartMs = System.currentTimeMillis();
@@ -642,6 +682,11 @@ public class BlackBoxMediaProvider extends ContentProvider {
                     mergedSortOrder, selection, selectionArgs);
             diagQuery("bundle-bucket", uri, projection, mergedSortOrder,
                     bundleStartMs, bucketCursor, null);
+            top.niunaijun.blackbox.fake.PickerIntentRouter.diagFile(
+                    "provider bundle-bucket path=" + uri.getPath()
+                    + " rows=" + (bucketCursor == null ? -1 : bucketCursor.getCount())
+                    + " groupBy=" + groupBy + " loc=" + selection
+                    + " xep=" + mergedSortOrder);
             return bucketCursor;
         }
         int limit = queryArgs.getInt(ContentResolver.QUERY_ARG_LIMIT, -1);
