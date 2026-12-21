@@ -269,7 +269,7 @@ public final class PickerIntentRouter {
         }
         ComponentName comp = intent.getComponent();
         String compText = comp == null ? "-"
-                : comp.getClassName().substring(
+                : comp.getPackageName() + "/" + comp.getClassName().substring(
                         comp.getClassName().lastIndexOf('.') + 1);
         return action + " comp=" + compText + " type=" + intent.getType()
                 + " pkg=" + intent.getPackage();
