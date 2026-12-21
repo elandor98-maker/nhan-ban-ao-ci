@@ -405,14 +405,21 @@ public class BlackBoxMediaProvider extends ContentProvider {
             // first _data kind distinguish "0 rows returned" from
             // "rows returned but _data null/discarded".
             try {
-                if (isCollectionUri(uri)
+                // 1.29: also cover thumbnails/downloads routes -- a
+                // grid fed from those never toasted in 1.28, so the
+                // white grid could not be told apart from a query
+                // that never reached this provider. Priority toast
+                // owns the queue ~12s (permission chatter dropped).
+                if ((isCollectionUri(uri) || isThumbnailsCollectionUri(uri)
+                        || isDownloadsCollectionUri(uri))
                         && top.niunaijun.blackbox.fake.PickerIntentRouter.isDiagGuest()) {
                     int rows = cursor == null ? -1 : cursor.getCount();
                     int[] limitOffset = parseLimitOffset(sortOrder);
                     boolean coverQuery = limitOffset != null && limitOffset[0] == 1;
                     if (!coverQuery) {
-                        top.niunaijun.blackbox.fake.PickerIntentRouter.diag(
-                                "Lưới ảnh: " + rows + " dòng "
+                        top.niunaijun.blackbox.fake.PickerIntentRouter.diagPriority(
+                                "Lưới ảnh[" + routeOf(uri, projection, selection)
+                                        + "]: " + rows + " dòng "
                                         + uri.getPath()
                                         + " | thật=" + (peekStats != null ? peekStats.realRows : -1)
                                         + " ảo=" + (peekStats != null ? peekStats.virtualRows : -1)
