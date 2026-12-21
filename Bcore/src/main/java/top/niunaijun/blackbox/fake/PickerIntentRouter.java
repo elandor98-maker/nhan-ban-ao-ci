@@ -80,11 +80,22 @@ public final class PickerIntentRouter {
 
     public static void diagFile(String line) {
         try {
-            Context ctx = BlackBoxCore.getContext();
-            if (ctx == null) return;
-            File dir = ctx.getExternalFilesDir(null);
-            if (dir == null) dir = ctx.getFilesDir();
-            if (dir == null) return;
+            // 1.31: explicit HOST external dir first. 1.30 log had
+            // 32 provider lines, 0 stub: in the guest process
+            // getContext()/getExternalFilesDir() is virtualized to
+            // the guest tree (or null), so stub lines landed
+            // elsewhere. The host path is the same file the
+            // provider process writes and adb/Files can read.
+            File dir = new File(android.os.Environment
+                    .getExternalStorageDirectory(),
+                    "Android/data/" + BlackBoxCore.getHostPkg() + "/files");
+            if (!dir.isDirectory() && !dir.mkdirs()) {
+                Context ctx = BlackBoxCore.getContext();
+                if (ctx == null) return;
+                dir = ctx.getExternalFilesDir(null);
+                if (dir == null) dir = ctx.getFilesDir();
+                if (dir == null) return;
+            }
             synchronized (DIAG_FILE_LOCK) {
                 File file = new File(dir, "bbx-diag.log");
                 if (file.length() > 512 * 1024) {

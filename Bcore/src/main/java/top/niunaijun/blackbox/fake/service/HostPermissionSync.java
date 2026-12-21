@@ -284,6 +284,14 @@ final class HostPermissionSync {
                 Slog.w(TAG, source + " " + permission + " -> "
                         + (granted ? "GRANTED" : "DENIED")
                         + " (host " + BlackBoxCore.getHostPkg() + " state)");
+                // 1.31: file-log the decision (throttled like the
+                // logcat line) -- FB re-shows its storage rationale
+                // every Photo tap despite granted [0,0,0] callback,
+                // so the next test must read which check path
+                // answers what.
+                top.niunaijun.blackbox.fake.PickerIntentRouter.diagFile(
+                        "perm " + source + " " + permission + " -> "
+                        + (granted ? "GRANTED" : "DENIED"));
                 // 1.18 diagnosis: Facebook Lite showed its own
                 // "allow storage" rationale and a dead camera button
                 // on the real phone even though the host holds

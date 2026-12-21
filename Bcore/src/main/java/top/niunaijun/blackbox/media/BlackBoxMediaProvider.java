@@ -296,6 +296,12 @@ public class BlackBoxMediaProvider extends ContentProvider {
         int n = counter.incrementAndGet();
         if (n <= 20 || n % 100 == 0 || error != null) {
             String safeMode = diagModeOrMime(modeOrMime);
+            top.niunaijun.blackbox.fake.PickerIntentRouter.diagFile(
+                    "provider " + method + " #" + n + " band=" + idBand(uri)
+                    + " path=" + (uri == null ? "null" : uri.getPath())
+                    + " mode/mime=" + safeMode
+                    + " -> " + diagModeOrMime(result)
+                    + (error != null ? " EX " + error.getClass().getSimpleName() : ""));
             Slog.i(DIAG_TAG, method + " #" + n + " band=" + idBand(uri)
                     + " volume=" + BlackBoxMediaContract.volumeOf(uri)
                     + (safeMode != null ? " mode/mime=" + safeMode : "")
@@ -4220,6 +4226,18 @@ public class BlackBoxMediaProvider extends ContentProvider {
             stats.firstDataExists = data != null
                     && new File(String.valueOf(data)).exists();
         }
+        // 1.31: no null bucket_display_name ever reaches the guest
+        // (real Downloads rows and virtual rows can carry null);
+        // album grouping by name must not see a null key.
+        for (int i = start; i < end; i++) {
+            Row row = rows.get(i);
+            for (int index : row.bucketDisplayNameIndexes) {
+                if (row.values[index] == null
+                        || String.valueOf(row.values[index]).isEmpty()) {
+                    row.values[index] = "Gallery";
+                }
+            }
+        }
         DIAG_STATS.set(stats);
         MatrixCursor cursor = new MatrixCursor(outputColumnNames(columns));
         for (int i = start; i < end; i++) {
@@ -4388,9 +4406,15 @@ public class BlackBoxMediaProvider extends ContentProvider {
             for (int index : row.displayNameIndexes) {
                 row.values[index] = null;
             }
-            for (int index : row.bucketDisplayNameIndexes) {
-                row.values[index] = null;
-            }
+            // 1.31: bucket_display_name is NOT nulled. 1.30 diag:
+            // FB Lite's item query (bucket_display_name,_id,
+            // media_type) returned 27 rows, 25 mirror-cache, 1
+            // virtual, 1 miss (video too big) -- and the grid was
+            // white. That one miss row had its bucket name nulled
+            // here; FB groups items into albums by that name, so a
+            // single null bucket can poison/drop the whole list.
+            // Album name alone cannot reconstruct the real path
+            // (relative_path/_display_name above stay nulled).
         }
     }
 
