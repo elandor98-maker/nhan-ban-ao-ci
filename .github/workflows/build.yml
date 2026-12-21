@@ -4,7 +4,7 @@ on:
     branches: [ main ]
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -56,3 +56,11 @@ jobs:
         with:
           name: nhan-ban-ao-apk
           path: app/build/outputs/apk/release/*universal*.apk
+      - name: Publish diag release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK=$(ls app/build/outputs/apk/release/*universal*.apk | head -1)
+          VER=$(grep -o 'versionName = "[^"]*"' build.gradle | head -1 | cut -d'"' -f2)
+          cp "$APK" "nhan-ban-ao-$VER.apk"
+          gh release create "v$VER-diag" "nhan-ban-ao-$VER.apk" --title "Nhan Ban Ao $VER diag" --notes "CI run ${{ github.run_id }}" || gh release upload "v$VER-diag" "nhan-ban-ao-$VER.apk" --clobber
