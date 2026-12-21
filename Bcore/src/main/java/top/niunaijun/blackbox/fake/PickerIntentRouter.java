@@ -57,6 +57,11 @@ public final class PickerIntentRouter {
      */
     private static final Map<String, Long> DIAG_LAST = new ConcurrentHashMap<>();
     private static final Handler DIAG_HANDLER = new Handler(Looper.getMainLooper());
+    // 1.29: one priority diag (the media grid summary) owns the
+    // toast queue: it cancels whatever is showing, re-shows itself
+    // for ~12s, and every ordinary diag is dropped meanwhile.
+    private static volatile long DIAG_PRIORITY_UNTIL = 0L;
+    private static volatile Toast DIAG_CURRENT = null;
 
     public static boolean isDiagGuest() {
         try {
@@ -75,8 +80,21 @@ public final class PickerIntentRouter {
         // is flooded (last-2000-lines window), so the toast row-count
         // / selection evidence is the only readable channel. Remove
         // once the grid shows selectable photos on the real phone.
+        // 1.29: permission/open-file/filter chatter flooded the
+        // toast queue in 1.27/1.28 and buried the grid summary --
+        // grant already proven granted [0,0,0], drop these for good.
+        if (message == null
+                || message.contains("Xin quyền")
+                || message.contains("REQUEST_PERMISSIONS")
+                || message.contains("permissioncontroller")
+                || message.startsWith("Mở file ảnh")
+                || message.startsWith("Ảnh lọc bị chặn")
+                || message.startsWith("AM mở")) {
+            return;
+        }
         try {
             long now = System.currentTimeMillis();
+            if (now < DIAG_PRIORITY_UNTIL) return;
             Long last = DIAG_LAST.get(message);
             if (last != null && now - last < 4000L) return;
             DIAG_LAST.put(message, now);
@@ -98,11 +116,50 @@ public final class PickerIntentRouter {
                 }
                 try {
                     if (ctx != null) {
-                        Toast.makeText(ctx, message, Toast.LENGTH_LONG).show();
+                        DIAG_CURRENT = Toast.makeText(ctx, message, Toast.LENGTH_LONG);
+                        DIAG_CURRENT.show();
                     }
                 } catch (Throwable ignored) {
                 }
             });
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 1.29: grid summary toast. Cancels the toast currently on
+     * screen, blocks ordinary diag for 12s, and re-shows at
+     * 0/4/8s so one screenshot in that window always reads it.
+     */
+    public static void diagPriority(String message) {
+        try {
+            long now = System.currentTimeMillis();
+            Long last = DIAG_LAST.get(message);
+            if (last != null && now - last < 4000L) return;
+            DIAG_LAST.put(message, now);
+            DIAG_PRIORITY_UNTIL = now + 12000L;
+            for (long delay : new long[]{0L, 4000L, 8000L}) {
+                DIAG_HANDLER.postDelayed(() -> {
+                    Context ctx = guestActivityContext();
+                    if (ctx == null) {
+                        try {
+                            ctx = BActivityThread.getApplication();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    if (ctx == null) {
+                        ctx = BlackBoxCore.getContext();
+                    }
+                    try {
+                        if (DIAG_CURRENT != null) DIAG_CURRENT.cancel();
+                        if (ctx != null) {
+                            DIAG_CURRENT = Toast.makeText(ctx, message, Toast.LENGTH_LONG);
+                            DIAG_CURRENT.show();
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }, delay);
+            }
         } catch (Throwable ignored) {
         }
     }
