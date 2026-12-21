@@ -39,7 +39,7 @@ class AppsViewModel(private val repo: AppsRepository) : BaseViewModel() {
     private var pendingRetries = 0
 
     fun getInstalledApps(userId: Int) {
-        requestLoad(userId, 0)
+        requestLoad(userId, 2)
     }
 
     fun getInstalledAppsWithRetry(userId: Int, maxRetries: Int = 3) {
@@ -78,7 +78,10 @@ class AppsViewModel(private val repo: AppsRepository) : BaseViewModel() {
                         }
                         continue
                     }
-                    if (count == 0 && retriesLeft > 0) {
+                    // 1.34: also retry an INCOMPLETE load (some space
+                    // could not be listed, grid shows main-space cards
+                    // only) — count>0 used to accept that as final.
+                    if ((count == 0 || repo.lastGridLoadIncomplete) && retriesLeft > 0) {
                         retriesLeft--
                         Log.d(
                                 "AppsViewModel",

@@ -22,6 +22,14 @@ class AppsRepository {
     val TAG: String = "AppsRepository"
     private var mInstalledList = mutableListOf<AppInfo>()
 
+    // Nhan Ban Ao 1.34: true when the last grid load could not list
+    // every space (a space's getInstalledApplications returned null /
+    // threw after retries). The grid then shows only the main space's
+    // native cards (observed 21/12: 2 cards, 6 nick clones missing)
+    // and the ViewModel must retry instead of accepting it as final.
+    @Volatile var lastGridLoadIncomplete: Boolean = false
+        private set
+
     companion object {
         // Nhan Ban Ao 1.2 (performance): icon + label cache.
         // Before 1.2 every list load re-fetched each icon through the virtual
@@ -503,7 +511,7 @@ class AppsRepository {
             // Nhan Ban Ao 1.3/1.7: derived icons — every instance living in
             // another space is appended to this grid so the user sees and
             // launches them without switching spaces.
-            appendLinkedInstances(userId, appInfoList)
+            lastGridLoadIncomplete = !appendLinkedInstances(userId, appInfoList)
 
             // Nhan Ban Ao 1.4: apply the persisted full grid order (native +
             // linked icons) saved by drag-reorder / sort-by-name.
@@ -729,12 +737,12 @@ class AppsRepository {
      * The recorded 1.3 links are no longer needed for display; dead ones
      * are still pruned below as housekeeping.
      */
-    private fun appendLinkedInstances(displayUserId: Int, appInfoList: MutableList<AppInfo>) {
+    private fun appendLinkedInstances(displayUserId: Int, appInfoList: MutableList<AppInfo>): Boolean {
         try {
             val core = BlackBoxCore.get()
             // The trailing "next space" page is not a real space yet —
             // it keeps its plain empty grid, as before.
-            if (core.users.none { it.id == displayUserId }) return
+            if (core.users.none { it.id == displayUserId }) return true
 
             // Housekeeping from 1.3: prune recorded links whose target
             // instance no longer exists.
@@ -760,12 +768,30 @@ class AppsRepository {
             // per-app IPC (was O(apps x users) isInstalled calls).
             val appsByUser = HashMap<Int, List<ApplicationInfo>>()
             val holdersByPackage = HashMap<String, MutableList<Int>>()
+            // 1.34: a space whose list comes back null (service not
+            // ready right after an update / process restart) used to
+            // NPE in the holders loop below and abort appending EVERY
+            // other space — the grid fell back to the main space's
+            // native cards only. Retry each space, null-guard it, and
+            // isolate failures per space.
+            val failedUserIds = mutableSetOf<Int>()
             for (userId in core.users.map { it.id }.sorted()) {
-                val apps = try {
-                    core.getInstalledApplications(0, userId)
-                } catch (e: Exception) {
-                    Log.e(TAG, "Error listing apps of user $userId: ${e.message}")
-                    emptyList()
+                var apps: List<ApplicationInfo>? = null
+                var attempt = 0
+                while (apps == null && attempt < 3) {
+                    try {
+                        apps = core.getInstalledApplications(0, userId)
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Error listing apps of user $userId: ${e.message}")
+                    }
+                    if (apps == null) {
+                        attempt++
+                        if (attempt < 3) Thread.sleep(200)
+                    }
+                }
+                if (apps == null) {
+                    failedUserIds.add(userId)
+                    apps = emptyList()
                 }
                 appsByUser[userId] = apps
                 for (app in apps) {
@@ -819,8 +845,44 @@ class AppsRepository {
                     }
                 }
             }
+            // 1.34: spaces that could not be listed at all still get
+            // their named nick cards back from the custom-name records
+            // (package + owning user), so a transient list failure can
+            // never make a logged-in clone vanish from the grid. Only
+            // for FAILED spaces — a space that listed fine and is
+            // empty stays empty. Data untouched; launch is by
+            // (package, userId) as for any linked entry.
+            if (failedUserIds.isNotEmpty()) {
+                val shown = appInfoList.map {
+                    it.packageName to if (it.linkedUserId >= 0) it.linkedUserId else displayUserId
+                }.toSet()
+                for ((key, name) in InstanceStore.getAllCustomNames()) {
+                    val (packageName, ownerUserId) = key
+                    if (ownerUserId !in failedUserIds) continue
+                    if ((packageName to ownerUserId) in shown) continue
+                    val dot = InstanceStore.sessionDot(packageName, ownerUserId)
+                    appInfoList.add(
+                            AppInfo(
+                                    name,
+                                    null,
+                                    packageName,
+                                    "",
+                                    false,
+                                    linkedUserId = if (ownerUserId == displayUserId) -1 else ownerUserId,
+                                    notificationsEnabled =
+                                            InstanceStore.isNotificationsEnabled(
+                                                    packageName, ownerUserId),
+                                    sessionStatus = dot.status,
+                                    sessionVerdictAtMs = dot.verdictAtMs,
+                                    sessionLastResumedAtMs = dot.lastResumedAtMs
+                            )
+                    )
+                }
+            }
+            return failedUserIds.isEmpty()
         } catch (e: Exception) {
             Log.e(TAG, "Error in appendLinkedInstances: ${e.message}")
+            return false
         }
     }
 
