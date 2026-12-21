@@ -400,7 +400,8 @@ public class BlackBoxMediaProvider extends ContentProvider {
                                     + uri.getPath()
                                     + " | lọc=" + selection
                                     + " | args=" + java.util.Arrays.toString(selectionArgs)
-                                    + " | xếp=" + sortOrder);
+                                    + " | xếp=" + sortOrder
+                                    + " | cột=" + java.util.Arrays.toString(projection));
                 }
             } catch (Throwable ignored) {
             }
