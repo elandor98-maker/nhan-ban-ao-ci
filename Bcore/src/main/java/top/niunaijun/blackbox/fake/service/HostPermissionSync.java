@@ -423,6 +423,12 @@ final class HostPermissionSync {
             Slog.w(TAG, "requestPermissions: host already granted "
                     + java.util.Arrays.toString(names)
                     + ", delivering granted callback to guest activity");
+            if (top.niunaijun.blackbox.fake.PickerIntentRouter.isDiagGuest()) {
+                top.niunaijun.blackbox.fake.PickerIntentRouter.diag(
+                        "Xin quyền giao kết quả: "
+                                + java.util.Arrays.toString(names)
+                                + " -> " + java.util.Arrays.toString(results));
+            }
             new Handler(Looper.getMainLooper()).post(() -> {
                 try {
                     deliverPermissionResult(target, who, code, names, results,
