@@ -737,12 +737,28 @@ class AppsRepository {
      * The recorded 1.3 links are no longer needed for display; dead ones
      * are still pruned below as housekeeping.
      */
+    // 1.35: grid diag into the same bbx-diag.log the media diag uses,
+    // so one file read on device distinguishes list-null / list-empty /
+    // users-missing / custom-names-empty instead of guessing.
+    private fun gridDiag(line: String) {
+        try {
+            top.niunaijun.blackbox.fake.PickerIntentRouter.diagFile("grid $line")
+        } catch (e: Exception) {
+            Log.w(TAG, "gridDiag failed: ${e.message}")
+        }
+        Log.i(TAG, "grid $line")
+    }
+
     private fun appendLinkedInstances(displayUserId: Int, appInfoList: MutableList<AppInfo>): Boolean {
         try {
             val core = BlackBoxCore.get()
             // The trailing "next space" page is not a real space yet —
             // it keeps its plain empty grid, as before.
-            if (core.users.none { it.id == displayUserId }) return true
+            gridDiag("load display=$displayUserId users=${core.users.map { it.id }} native=${appInfoList.map { it.packageName }}")
+            if (core.users.none { it.id == displayUserId }) {
+                gridDiag("display space not in users, linked skipped")
+                return true
+            }
 
             // Housekeeping from 1.3: prune recorded links whose target
             // instance no longer exists.
@@ -792,6 +808,9 @@ class AppsRepository {
                 if (apps == null) {
                     failedUserIds.add(userId)
                     apps = emptyList()
+                    gridDiag("space $userId list=NULL after retries")
+                } else {
+                    gridDiag("space $userId list=${apps.size} pkgs=${apps.map { it.packageName }}")
                 }
                 appsByUser[userId] = apps
                 for (app in apps) {
@@ -845,25 +864,89 @@ class AppsRepository {
                     }
                 }
             }
-            // 1.34: spaces that could not be listed at all still get
-            // their named nick cards back from the custom-name records
-            // (package + owning user), so a transient list failure can
-            // never make a logged-in clone vanish from the grid. Only
-            // for FAILED spaces — a space that listed fine and is
-            // empty stays empty. Data untouched; launch is by
-            // (package, userId) as for any linked entry.
-            if (failedUserIds.isNotEmpty()) {
+            // 1.35: STRONGER restore, unconditional. 1.34 only restored
+            // named cards for spaces whose list returned NULL; on device
+            // the grid stayed at 2 cards, so the real failure is one of:
+            // list returns EMPTY (not null), core.users misses the other
+            // spaces, or custom-names are empty. Restore every instance
+            // evidenced by ANY durable record and not already shown:
+            // custom names, saved grid-order keys (pkg@uid), recorded
+            // links of every space, and on-disk data dirs under
+            // data/user/<uid>/<pkg> (incl. uid dirs core.users does not
+            // list). Evidence alone is not enough for name/order/link
+            // records: the data dir must exist or core must still report
+            // it installed, so uninstalled clones do not resurrect as
+            // ghost cards. Data itself is never touched.
+            var restored = 0
+            try {
                 val shown = appInfoList.map {
                     it.packageName to if (it.linkedUserId >= 0) it.linkedUserId else displayUserId
-                }.toSet()
-                for ((key, name) in InstanceStore.getAllCustomNames()) {
+                }.toMutableSet()
+                val customNames = InstanceStore.getAllCustomNames()
+                gridDiag("customNames=${customNames.size} ${customNames.entries.map { "${it.key.first}@${it.key.second}=${it.value}" }}")
+                // candidate (pkg, uid) -> label, strongest evidence first
+                val candidates = LinkedHashMap<Pair<String, Int>, String>()
+                for ((key, name) in customNames) if (key !in candidates) candidates[key] = name
+                val orderKeys = InstanceStore.getGridOrder(displayUserId) +
+                        InstanceStore.getMergedGridOrder()
+                gridDiag("gridOrderKeys=$orderKeys")
+                for (key in orderKeys) {
+                    val at = key.lastIndexOf('@')
+                    if (at <= 0) continue
+                    val uid = key.substring(at + 1).toIntOrNull() ?: continue
+                    val pkg = key.substring(0, at)
+                    if ((pkg to uid) !in candidates) candidates[pkg to uid] = customNames[pkg to uid] ?: pkg
+                }
+                for (uid in core.users.map { it.id }) {
+                    for ((pkg, targetUid) in InstanceStore.getLinks(uid)) {
+                        if ((pkg to targetUid) !in candidates) candidates[pkg to targetUid] =
+                                customNames[pkg to targetUid] ?: pkg
+                    }
+                }
+                // On-disk scan: every numeric uid dir, every package dir.
+                val diskUids = mutableSetOf<Int>()
+                try {
+                    val userRoot = BEnvironment.getUserDir(displayUserId).parentFile
+                    val uidDirs = userRoot?.listFiles()
+                    gridDiag("disk userRoot=$userRoot uidDirs=${uidDirs?.map { it.name }}")
+                    for (uidDir in uidDirs ?: emptyArray()) {
+                        val uid = uidDir.name.toIntOrNull() ?: continue
+                        if (!uidDir.isDirectory) continue
+                        diskUids.add(uid)
+                        val pkgDirs = uidDir.listFiles() ?: continue
+                        for (pkgDir in pkgDirs) {
+                            val pkg = pkgDir.name
+                            if (!pkgDir.isDirectory || !pkg.contains('.')) continue
+                            if (pkg == "com.onebitmonochrome.blackboxgallery" || pkg == "vn.nhanban.ao") continue
+                            val children = pkgDir.listFiles()
+                            if (children == null || children.isEmpty()) continue
+                            if ((pkg to uid) !in candidates) candidates[pkg to uid] =
+                                    customNames[pkg to uid] ?: pkg
+                        }
+                    }
+                } catch (e: Exception) {
+                    gridDiag("disk scan failed: ${e.message}")
+                }
+                gridDiag("candidates=${candidates.size} ${candidates.keys} diskUids=$diskUids failed=$failedUserIds")
+                for ((key, label) in candidates) {
                     val (packageName, ownerUserId) = key
-                    if (ownerUserId !in failedUserIds) continue
-                    if ((packageName to ownerUserId) in shown) continue
+                    if (key in shown) continue
+                    val dataDir = try {
+                        BEnvironment.getDataDir(packageName, ownerUserId)
+                    } catch (e: Exception) { null }
+                    val hasData = dataDir?.isDirectory == true &&
+                            (dataDir.listFiles()?.isNotEmpty() == true)
+                    val installed = try {
+                        core.isInstalled(packageName, ownerUserId)
+                    } catch (e: Exception) { false }
+                    if (!hasData && !installed) {
+                        gridDiag("skip ghost $packageName@$ownerUserId hasData=$hasData installed=$installed")
+                        continue
+                    }
                     val dot = InstanceStore.sessionDot(packageName, ownerUserId)
                     appInfoList.add(
                             AppInfo(
-                                    name,
+                                    label,
                                     null,
                                     packageName,
                                     "",
@@ -877,8 +960,14 @@ class AppsRepository {
                                     sessionLastResumedAtMs = dot.lastResumedAtMs
                             )
                     )
+                    shown.add(key)
+                    restored++
+                    gridDiag("restored $label $packageName@$ownerUserId hasData=$hasData installed=$installed")
                 }
+            } catch (e: Exception) {
+                gridDiag("restore failed: ${e.message}")
             }
+            gridDiag("done total=${appInfoList.size} restored=$restored failed=$failedUserIds cards=${appInfoList.map { "${it.name}/${it.packageName}@${if (it.linkedUserId >= 0) it.linkedUserId else displayUserId}" }}")
             return failedUserIds.isEmpty()
         } catch (e: Exception) {
             Log.e(TAG, "Error in appendLinkedInstances: ${e.message}")
