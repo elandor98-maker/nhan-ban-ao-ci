@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Nhan Ban Ao 1.9: long-press menu trimmed to what is actually
+         used. Removed: notification toggle (asked once when a clone is
+         created, then automatic), clear data, stop (auto-freeze after
+         10 minutes in the background), freeze options, Samsung Health
+         login fallback, create shortcut. -->
+    <item android:id="@+id/app_clone_more" android:title="@string/clone_more"/>
+
+    <!-- Only shown when the host copy is newer than the copy inside the
+         box (AppsFragment removes it otherwise). -->
+    <item android:id="@+id/app_update_from_host" android:title="Cập nhật từ bản ngoài máy"/>
+
+    <item android:id="@+id/app_rename" android:title="@string/rename_instance"/>
+
+    <!-- 1.13: per-instance simulated device identity (view only). -->
+    <item android:id="@+id/app_device_info" android:title="Thông tin thiết bị"/>
+
+    <item android:id="@+id/app_backup_session" android:title="Sao lưu phiên ngay"/>
+
+    <!-- Title gets the backup date appended; removed when none exists. -->
+    <item android:id="@+id/app_restore_session" android:title="Khôi phục phiên"/>
+
+    <item android:id="@+id/app_remove" android:title="@string/app_remove"/>
+</menu>

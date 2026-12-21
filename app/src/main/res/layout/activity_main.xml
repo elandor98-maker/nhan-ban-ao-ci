@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
+        xmlns:app="http://schemas.android.com/apk/res-auto"
+        xmlns:tools="http://schemas.android.com/tools"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/background"
+        tools:context=".view.main.MainActivity">
+
+    <include
+            android:id="@+id/toolbar_layout"
+            layout="@layout/view_toolbar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            app:layout_constraintTop_toTopOf="parent" />
+
+
+    <com.google.android.material.card.MaterialCardView
+            android:id="@+id/content_card"
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:layout_marginStart="12dp"
+            android:layout_marginTop="12dp"
+            android:layout_marginEnd="12dp"
+            android:layout_marginBottom="12dp"
+            app:cardBackgroundColor="@color/surface"
+            app:cardCornerRadius="24dp"
+            app:cardElevation="0dp"
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintTop_toBottomOf="@id/toolbar_layout"
+            app:strokeColor="@color/surface_variant"
+            app:strokeWidth="1dp">
+
+        <!-- Nhan Ban Ao 1.9: ONE grid only. The per-space ViewPager and
+             its dots indicator are gone; the single AppsFragment hosted
+             here shows every instance (its grid already derives icons
+             for instances living in other spaces), so no space switching
+             is needed and nothing is hidden. paddingBottom keeps the
+             last row clear of the FAB cluster. -->
+        <androidx.fragment.app.FragmentContainerView
+                android:id="@+id/apps_container"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clipToPadding="false"
+                android:paddingBottom="52dp" />
+
+    </com.google.android.material.card.MaterialCardView>
+
+    <!-- Nhan Ban Ao 1.6: one-tap cache cleanup right in this screen's
+         bottom-end FAB cluster, next to the "+" button —
+         the same button the merged home got in 1.5. -->
+    <com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
+            android:id="@+id/clean_fab"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="16dp"
+            android:layout_marginBottom="24dp"
+            android:contentDescription="@string/clear_all_cache"
+            android:text="@string/clean_up"
+            android:textColor="@android:color/white"
+            app:backgroundTint="@color/fab_tint"
+            app:icon="@drawable/ic_clean"
+            app:iconTint="@android:color/white"
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintEnd_toStartOf="@id/fab" />
+
+
+    <com.google.android.material.floatingactionbutton.FloatingActionButton
+            android:id="@+id/fab"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="24dp"
+            android:layout_marginBottom="24dp"
+            android:contentDescription="@string/choose_app"
+            android:src="@drawable/ic_add"
+            app:backgroundTint="@color/fab_tint"
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:tint="@android:color/white" />
+
+</androidx.constraintlayout.widget.ConstraintLayout>

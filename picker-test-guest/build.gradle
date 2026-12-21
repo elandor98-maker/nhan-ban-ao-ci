@@ -1,0 +1,29 @@
+// CI-only guest that mimics Facebook Lite's photo flow inside the box.
+// Never shipped in the release APK; built only by the emulator test job.
+plugins {
+    alias(libs.plugins.android.application)
+}
+
+android {
+    namespace 'vn.nhanban.pickertest'
+    compileSdk rootProject.ext.compileSdkVersion
+
+    defaultConfig {
+        applicationId "vn.nhanban.pickertest"
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName "1.0"
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }
+}

@@ -1,0 +1,136 @@
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.jetbrains.kotlin.android)
+}
+
+android {
+
+    namespace 'com.onebitmonochrome.blacksbbox'
+    compileSdk rootProject.ext.compileSdkVersion
+    ndkVersion = "29.0.13846066"
+    defaultConfig {
+        applicationId "vn.nhanban.ao"
+        minSdk rootProject.ext.minSdk
+        targetSdk rootProject.ext.targetSdkVersion
+        versionCode rootProject.ext.versionCode
+        versionName rootProject.ext.versionName
+
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+
+        splits {
+            abi {
+                enable true
+                reset()
+                
+                if (project.hasProperty('testX86')) {
+                    include 'armeabi-v7a', "arm64-v8a", "x86_64"
+                } else {
+                    include 'armeabi-v7a', "arm64-v8a"
+                }
+                universalApk true
+            }
+        }
+    }
+
+    signingConfigs {
+        release {
+            // CI: secrets injected via env. Local: fill gradle.properties
+            // (never commit real passwords / keystore to the repo).
+            def ksFile = System.getenv("KEYSTORE_FILE") ?: (project.hasProperty("KEYSTORE_FILE") ? project.property("KEYSTORE_FILE") : "")
+            def ksPass = System.getenv("KEYSTORE_PASSWORD") ?: (project.hasProperty("KEYSTORE_PASSWORD") ? project.property("KEYSTORE_PASSWORD") : "")
+            def ksAlias = System.getenv("KEY_ALIAS") ?: (project.hasProperty("KEY_ALIAS") ? project.property("KEY_ALIAS") : "")
+            def ksKeyPass = System.getenv("KEY_PASSWORD") ?: (project.hasProperty("KEY_PASSWORD") ? project.property("KEY_PASSWORD") : "")
+            if (ksFile) storeFile file(ksFile)
+            storePassword ksPass
+            keyAlias ksAlias
+            keyPassword ksKeyPass
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig signingConfigs.release
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }
+    buildFeatures {
+        viewBinding true
+    }
+    sourceSets {
+        main {
+            assets.srcDir(layout.buildDirectory.dir("generated/blackboxGalleryAssets"))
+        }
+    }
+    kotlinOptions {
+        jvmTarget = '21'
+    }
+
+    applicationVariants.configureEach { variant ->
+        variant.outputs.configureEach { output ->
+            output.outputFileName = "NhanBanAo_${variant.versionName}_${output.baseName}.apk"
+        }
+    }
+}
+
+def blackBoxGalleryAssetsDir = layout.buildDirectory.dir("generated/blackboxGalleryAssets")
+
+tasks.register("copyBlackBoxGuestGalleryApk", Copy) {
+    dependsOn(":blackbox-gallery-stub:assembleDebug")
+    from("$rootDir/blackbox-gallery-stub/build/outputs/apk/debug") {
+        include("*.apk")
+        rename { "blackbox-gallery-stub.apk" }
+    }
+    into(blackBoxGalleryAssetsDir)
+}
+
+tasks.named("preBuild").configure {
+    dependsOn("copyBlackBoxGuestGalleryApk")
+}
+
+dependencies {
+    implementation fileTree(dir: "libs", include: ["*.jar", "*.aar"])
+    implementation project(':Bcore')
+
+    implementation libs.appcompat
+    implementation libs.material
+    implementation libs.constraintlayout
+    implementation libs.core.ktx
+    testImplementation libs.junit
+    androidTestImplementation libs.ext.junit
+    androidTestImplementation libs.espresso.core
+    androidTestImplementation "androidx.test:core:1.6.1"
+
+    implementation "androidx.preference:preference-ktx:1.1.1"
+    
+    implementation "androidx.lifecycle:lifecycle-viewmodel-ktx:2.3.1"
+    implementation "androidx.lifecycle:lifecycle-livedata-ktx:2.3.1"
+    implementation "androidx.lifecycle:lifecycle-runtime-ktx:2.3.1"
+
+    
+    implementation 'androidx.recyclerview:recyclerview:1.2.1'
+    implementation 'com.gitee.cbfg5210:RVAdapter:0.3.7'
+
+    
+    implementation 'com.github.Othershe:CornerLabelView:1.0.0'
+    
+    implementation 'com.github.nukc.stateview:kotlin:2.2.0'
+    
+    implementation 'com.github.Ferfalk:SimpleSearchView:0.2.0'
+    
+    
+    implementation 'com.afollestad.material-dialogs:core:3.3.0'
+    implementation 'com.afollestad.material-dialogs:input:3.3.0'
+
+
+
+
+
+    
+    implementation 'androidx.work:work-runtime:2.7.1'
+
+}

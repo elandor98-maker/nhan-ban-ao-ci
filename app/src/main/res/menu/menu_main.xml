@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+        xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <!-- Nhan Ban Ao 1.9: the overflow menu is gone as a settings surface.
+         Sort / create-space / delete-space / Settings / fake location /
+         device spoofing / gallery entries were all removed: the app is
+         one grid of clones, everything automatic, nothing to adjust.
+         The ONLY remaining item is the way back to grant storage/media
+         access after a denial; MainActivity shows it only while that
+         access is missing, so normally there is no menu to open at all. -->
+    <item
+            android:id="@+id/grant_permissions"
+            android:title="Cấp quyền bộ nhớ &amp; ảnh/video"
+            android:visible="false"
+            app:showAsAction="never" />
+</menu>

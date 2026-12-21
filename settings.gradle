@@ -1,0 +1,46 @@
+pluginManagement {
+    repositories {
+        maven { url "https://www.jitpack.io" }
+        google {
+            content {
+                includeGroupByRegex("com\\.android.*")
+                includeGroupByRegex("com\\.google.*")
+                includeGroupByRegex("androidx.*")
+            }
+        }
+        mavenCentral()
+        gradlePluginPortal()
+        // Nhan Ban Ao 1.2: Aliyun mirrors moved AFTER the canonical repos.
+        // They were listed first, and an Aliyun 502 outage failed the whole
+        // build at configuration time (Gradle does not fall through on server
+        // errors). Canonical google()/mavenCentral() now resolve first; the
+        // mirrors remain as fallback.
+        maven { url 'https://maven.aliyun.com/repository/releases' }
+        maven { url 'https://maven.aliyun.com/repository/google' }
+        maven { url 'https://maven.aliyun.com/repository/central' }
+        maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
+        maven { url 'https://maven.aliyun.com/repository/public' }
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        maven { url "https://www.jitpack.io" }
+        google()
+        mavenCentral()
+        maven { url 'https://maven.aliyun.com/repository/releases' }
+        maven { url 'https://maven.aliyun.com/repository/google' }
+        maven { url 'https://maven.aliyun.com/repository/central' }
+        maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
+        maven { url 'https://maven.aliyun.com/repository/public' }
+    }
+}
+
+rootProject.name = "NhanBanAo"
+
+include ':app'
+include ':blackbox-gallery-stub'
+include(":black-reflection")
+include(":compiler")
+include ':Bcore'
+include ':picker-test-guest'
