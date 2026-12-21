@@ -782,6 +782,10 @@ class AppsRepository {
         }
         try {
             for ((key, _) in InstanceStore.getAllCustomNames()) note(key.second, "name:${key.first}")
+            // 1.38: synchronous-commit registry written at clone
+            // creation / backfilled from the grid -- the evidence
+            // that survives even when apply()-written records die.
+            for ((key, _) in InstanceStore.getAllRegistryInstances()) note(key.second, "registry:${key.first}")
             for (key in InstanceStore.getAllGridOrderKeys()) {
                 val at = key.lastIndexOf('@')
                 if (at <= 0) continue
@@ -869,8 +873,16 @@ class AppsRepository {
             // instance no longer exists.
             for ((packageName, targetUserId) in InstanceStore.getLinks(displayUserId)) {
                 try {
+                    // 1.38: a link into a space core does not list is
+                    // RESTORE EVIDENCE, not housekeeping garbage --
+                    // pruning it (isInstalled is false for a missing
+                    // user) is how evidence died before restore ran.
+                    // Only prune when the target space exists and the
+                    // instance really is gone from it.
+                    val targetSpaceKnown = core.users.any { it.id == targetUserId }
                     if (targetUserId == displayUserId ||
-                                    !core.isInstalled(packageName, targetUserId)
+                                    (targetSpaceKnown &&
+                                            !core.isInstalled(packageName, targetUserId))
                     ) {
                         InstanceStore.removeLink(displayUserId, packageName, targetUserId)
                     }
@@ -924,6 +936,26 @@ class AppsRepository {
                         holdersByPackage.getOrPut(pkg) { mutableListOf() }.add(userId)
                     }
                 }
+            }
+            // 1.38: backfill the durable registry for every instance
+            // visible right now (clones made before 1.38 included),
+            // one commit, missing keys only. From this load on, every
+            // space on the grid has synchronous-commit evidence, so a
+            // future user.conf loss is restorable instead of final.
+            try {
+                val seen = LinkedHashMap<Pair<String, Int>, String>()
+                for ((uid, apps) in appsByUser) {
+                    for (app in apps) {
+                        val pkg = app.packageName
+                        if (pkg.isNullOrBlank() ||
+                                        pkg == "com.onebitmonochrome.blackboxgallery") continue
+                        seen[pkg to uid] =
+                                InstanceStore.getCustomName(pkg, uid) ?: pkg
+                    }
+                }
+                if (seen.isNotEmpty()) InstanceStore.recordRegistryBatch(seen)
+            } catch (e: Exception) {
+                gridDiag("registry backfill failed: ${e.message}")
             }
             for (targetUserId in otherUserIds) {
                 val apps = appsByUser[targetUserId] ?: emptyList()
@@ -988,9 +1020,14 @@ class AppsRepository {
                     it.packageName to if (it.linkedUserId >= 0) it.linkedUserId else displayUserId
                 }.toMutableSet()
                 val customNames = InstanceStore.getAllCustomNames()
+                // 1.38: registry candidates first (strongest evidence:
+                // synchronous commit at creation time).
+                val registry = InstanceStore.getAllRegistryInstances()
+                gridDiag("registry=${registry.size} ${registry.entries.map { "${it.key.first}@${it.key.second}=${it.value}" }}")
                 gridDiag("customNames=${customNames.size} ${customNames.entries.map { "${it.key.first}@${it.key.second}=${it.value}" }}")
                 // candidate (pkg, uid) -> label, strongest evidence first
                 val candidates = LinkedHashMap<Pair<String, Int>, String>()
+                for ((key, name) in registry) if (key !in candidates) candidates[key] = name
                 for ((key, name) in customNames) if (key !in candidates) candidates[key] = name
                 val orderKeys = InstanceStore.getGridOrder(displayUserId) +
                         InstanceStore.getMergedGridOrder()
@@ -1083,7 +1120,8 @@ class AppsRepository {
                     // hides a live login. Disk/app-scan-only
                     // candidates still need hasData or installed.
                     val strongEvidence =
-                            customNames.containsKey(packageName to ownerUserId) ||
+                            registry.containsKey(packageName to ownerUserId) ||
+                                    customNames.containsKey(packageName to ownerUserId) ||
                                     orderKeys.contains("$packageName@$ownerUserId")
                     if (!hasData && !installed && !strongEvidence) {
                         gridDiag("skip ghost $packageName@$ownerUserId hasData=$hasData installed=$installed")
@@ -1527,6 +1565,30 @@ class AppsRepository {
                     }
                 }
                 updateAppSortList(userId, installResult.packageName, true)
+                // 1.38: durable evidence (synchronous commit) + photo
+                // picker stub in this space right away, so a freshly
+                // recreated FB clone opens smooth and Photo works on
+                // first use, and its space can never vanish silently.
+                // setCustomName=false: update-from-host must not freeze
+                // a plain label over the user's own naming.
+                try {
+                    val pkg = installResult.packageName
+                    if (!pkg.isNullOrBlank() &&
+                                    pkg != "com.onebitmonochrome.blackboxgallery") {
+                        InstanceStore.recordCloneEvidence(
+                                displayUserId = userId,
+                                packageName = pkg,
+                                targetUserId = userId,
+                                label = InstanceStore.getCustomName(pkg, userId) ?: pkg,
+                                setCustomName = false
+                        )
+                        com.onebitmonochrome.blacksbbox.view.gallery
+                                .BlackBoxGuestGalleryInstaller
+                                .ensureInstalled(BlackBoxCore.getContext(), userId)
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "post-install evidence/stub failed: ${e.message}")
+                }
                 resultLiveData.postValue(getString(R.string.install_success))
             } else {
                 resultLiveData.postValue(getString(R.string.install_fail, installResult.msg))
@@ -1573,6 +1635,7 @@ class AppsRepository {
             // the old instance's green/red.
             try {
                 InstanceStore.clearName(packageName, userID)
+                InstanceStore.clearRegistry(packageName, userID)
                 InstanceStore.clearNotificationsEnabled(packageName, userID)
                 InstanceStore.clearVerdict(packageName, userID)
                 InstanceStore.removeLinksTargeting(packageName, userID)
@@ -1720,17 +1783,33 @@ class AppsRepository {
                 // Nhan Ban Ao 1.4: remember the new instance so the UI can
                 // ask about its notification switch right away.
                 lastCloneTarget = packageName to targetUser
-                // Nhan Ban Ao 1.3: record a link so the new instance's icon
-                // shows right away in the grid of the space whose screen the
-                // clone was started from (Dual Space style). The instance
-                // itself still lives in — and runs as — targetUser.
-                if (targetUser != displayUserId) {
-                    InstanceStore.addLink(displayUserId, packageName, targetUser)
+                // Nhan Ban Ao 1.38: recreate-clone path, one shot.
+                // (a) Always give the new clone its own numbered label
+                // ("Facebook 2") as a custom name -- never merged away
+                // by dedupe, and the name itself is restore evidence.
+                // (b) Record registry+name+link+grid-order in ONE
+                // synchronous commit BEFORE posting success, so the
+                // new space survives process death / app update /
+                // user.conf loss (21/12: old spaces + all apply()
+                // evidence vanished, restore had nothing to work with).
+                // (c) Install the photo-picker stub into the new space
+                // now, so FB Photo works on first open without waiting
+                // for AutoSetup's sweep or the launch-time ensure.
+                val cloneLabel = uniqueCloneLabel(packageName, targetUser, displayUserId)
+                InstanceStore.recordCloneEvidence(
+                        displayUserId = displayUserId,
+                        packageName = packageName,
+                        targetUserId = targetUser,
+                        label = cloneLabel,
+                        setCustomName = true
+                )
+                try {
+                    com.onebitmonochrome.blacksbbox.view.gallery
+                            .BlackBoxGuestGalleryInstaller
+                            .ensureInstalled(BlackBoxCore.getContext(), targetUser)
+                } catch (e: Exception) {
+                    Log.w(TAG, "clone stub ensure failed: ${e.message}")
                 }
-                // Nhan Ban Ao 1.10: guarantee the new icon is not merged
-                // away by dedupeMainGridEntries (same package + same
-                // label) before the UI refreshes the grid.
-                ensureUniqueCloneLabel(packageName, targetUser, displayUserId)
                 resultLiveData.postValue(getString(R.string.clone_success, targetUser.toString()))
             } else {
                 resultLiveData.postValue(
@@ -1759,6 +1838,49 @@ class AppsRepository {
      * label, linked entries = custom name or "label + instanceIndex".
      * No collision = nothing is written.
      */
+    /**
+     * 1.38: the label a fresh clone is born with. Numbered by holder
+     * order ("Facebook 2" for the second holder), bumped past any
+     * label another instance already shows, so the new card is
+     * always distinct on the grid and its custom name doubles as
+     * durable restore evidence. Falls back to the package name when
+     * the label cannot be read -- evidence must still be written.
+     */
+    private fun uniqueCloneLabel(
+            packageName: String,
+            targetUserId: Int,
+            displayUserId: Int
+    ): String {
+        return try {
+            val core = BlackBoxCore.get()
+            val appInfo = core.getInstalledApplications(0, targetUserId)
+                    .firstOrNull { it.packageName == packageName }
+            val plainLabel = appInfo?.let { safeLoadAppLabel(it) } ?: packageName
+            InstanceStore.getCustomName(packageName, targetUserId)?.let { return it }
+            val holders = core.users.map { it.id }.sorted()
+                    .filter { core.isInstalled(packageName, it) }
+            fun normalize(label: String): String =
+                    label.trim().replace(Regex("\\s+"), " ")
+                            .lowercase(java.util.Locale.ROOT)
+            val otherLabels = holders.filter { it != targetUserId }.map { uid ->
+                normalize(
+                        InstanceStore.getCustomName(packageName, uid)
+                                ?: if (uid == displayUserId) plainLabel
+                                else "$plainLabel ${instanceIndex(packageName, uid)}"
+                )
+            }.toSet()
+            var n = maxOf(2, instanceIndex(packageName, targetUserId))
+            if (holders.size <= 1 && targetUserId == displayUserId) {
+                return plainLabel
+            }
+            while (normalize("$plainLabel $n") in otherLabels) n++
+            "$plainLabel $n"
+        } catch (e: Exception) {
+            Log.e(TAG, "uniqueCloneLabel failed: ${e.message}")
+            packageName
+        }
+    }
+
     private fun ensureUniqueCloneLabel(
             packageName: String,
             targetUserId: Int,

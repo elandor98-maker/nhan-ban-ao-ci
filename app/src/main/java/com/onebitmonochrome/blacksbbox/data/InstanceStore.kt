@@ -81,6 +81,17 @@ object InstanceStore {
     private const val NAME_PREFIX = "InstanceName_"
     private const val NOTIFY_PREFIX = "InstanceNotify_"
     private const val GRID_ORDER_PREFIX = "GridOrder"
+    // 1.38: durable instance registry, key
+    // "InstanceRegistry_<package>_<userId>" = "label|createdMs".
+    // Written with commit() (synchronous) the moment a clone/install
+    // succeeds, and backfilled for every instance the grid can see.
+    // On device 21/12 the old spaces vanished from core.users AND
+    // every apply()-written evidence record (names/links/order) was
+    // gone too, so 1.37 restore had nothing to restore from. This
+    // registry is the record that must survive that: one synchronous
+    // commit carrying registry + custom name + link + grid-order
+    // keys together, before the success toast is even posted.
+    private const val REGISTRY_PREFIX = "InstanceRegistry_"
 
     private val prefs get() = AppManager.mRemarkSharedPreferences
 
@@ -303,6 +314,130 @@ object InstanceStore {
         } catch (e: Exception) {
             Log.e(TAG, "getAllVerdictInstances failed: ${e.message}")
             emptySet()
+        }
+    }
+
+    // ---------------- durable instance registry (1.38) ----------------
+
+    /**
+     * 1.38: record EVERY durable evidence of one instance in ONE
+     * synchronous commit: registry entry, custom name (only when
+     * [setCustomName] and none exists yet), link from the display
+     * space, and grid-order keys (display + merged). Called on
+     * clone/install success, before the result is posted, so a
+     * process death / app update right after creating a clone can
+     * never leave the new space with no evidence to restore from
+     * (the 21/12 loss: users=[0], names/links/order all empty).
+     * Returns true when the commit landed.
+     */
+    fun recordCloneEvidence(
+            displayUserId: Int,
+            packageName: String,
+            targetUserId: Int,
+            label: String,
+            setCustomName: Boolean
+    ): Boolean {
+        return try {
+            val editor = prefs.edit()
+            val cleanLabel = label.trim().ifEmpty { packageName }
+            editor.putString(
+                    "$REGISTRY_PREFIX${packageName}_$targetUserId",
+                    "$cleanLabel|${System.currentTimeMillis()}"
+            )
+            if (setCustomName && getCustomName(packageName, targetUserId) == null) {
+                editor.putString("$NAME_PREFIX${packageName}_$targetUserId", cleanLabel)
+            }
+            if (displayUserId != targetUserId) {
+                val links = getLinks(displayUserId).toMutableList()
+                if (links.none { it.first == packageName && it.second == targetUserId }) {
+                    links.add(packageName to targetUserId)
+                    editor.putString(
+                            "$LINKS_PREFIX$displayUserId",
+                            links.joinToString(",") { "${it.first}:${it.second}" }
+                    )
+                }
+            }
+            val orderKey =
+                    if (targetUserId == displayUserId) packageName
+                    else "$packageName@$targetUserId"
+            val order = getGridOrder(displayUserId).toMutableList()
+            if (orderKey !in order) {
+                order.add(orderKey)
+                editor.putString("$GRID_ORDER_PREFIX$displayUserId", order.joinToString(","))
+            }
+            val mergedKey = "$packageName@$targetUserId"
+            val merged = getMergedGridOrder().toMutableList()
+            if (mergedKey !in merged) {
+                merged.add(mergedKey)
+                editor.putString(MERGED_GRID_ORDER_KEY, merged.joinToString(","))
+            }
+            val committed = editor.commit()
+            Log.i(TAG, "recordCloneEvidence $packageName@$targetUserId " +
+                    "label=$cleanLabel committed=$committed")
+            committed
+        } catch (e: Exception) {
+            Log.e(TAG, "recordCloneEvidence failed: ${e.message}")
+            false
+        }
+    }
+
+    /**
+     * 1.38: backfill registry entries for instances the grid can
+     * already see (existing clones created before 1.38, or whose
+     * evidence was lost). Only missing keys are written, in one
+     * commit, so steady-state grid loads write nothing.
+     */
+    fun recordRegistryBatch(instances: Map<Pair<String, Int>, String>) {
+        try {
+            val editor = prefs.edit()
+            var added = 0
+            for ((key, label) in instances) {
+                val regKey = "$REGISTRY_PREFIX${key.first}_${key.second}"
+                if (!prefs.contains(regKey)) {
+                    editor.putString(
+                            regKey,
+                            "${label.trim().ifEmpty { key.first }}|" +
+                                    System.currentTimeMillis()
+                    )
+                    added++
+                }
+            }
+            if (added > 0) {
+                val committed = editor.commit()
+                Log.i(TAG, "recordRegistryBatch added=$added committed=$committed")
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "recordRegistryBatch failed: ${e.message}")
+        }
+    }
+
+    /** Every registry entry as (package, userId) -> label. */
+    fun getAllRegistryInstances(): Map<Pair<String, Int>, String> {
+        return try {
+            val result = LinkedHashMap<Pair<String, Int>, String>()
+            for ((key, value) in prefs.all) {
+                if (!key.startsWith(REGISTRY_PREFIX)) continue
+                val rest = key.removePrefix(REGISTRY_PREFIX)
+                val splitAt = rest.lastIndexOf('_')
+                if (splitAt <= 0) continue
+                val userId = rest.substring(splitAt + 1).toIntOrNull() ?: continue
+                val label = (value as? String)?.substringBefore('|')?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: rest.substring(0, splitAt)
+                result[rest.substring(0, splitAt) to userId] = label
+            }
+            result
+        } catch (e: Exception) {
+            Log.e(TAG, "getAllRegistryInstances failed: ${e.message}")
+            emptyMap()
+        }
+    }
+
+    fun clearRegistry(packageName: String, userId: Int) {
+        try {
+            prefs.edit().remove("$REGISTRY_PREFIX${packageName}_$userId").commit()
+        } catch (e: Exception) {
+            Log.e(TAG, "clearRegistry failed: ${e.message}")
         }
     }
 
@@ -706,7 +841,8 @@ object InstanceStore {
                 val suffix = "_$userId"
                 val orphanKeys =
                         prefs.all.keys.filter { key ->
-                            (key.startsWith(NAME_PREFIX) || key.startsWith(NOTIFY_PREFIX)) &&
+                            (key.startsWith(NAME_PREFIX) || key.startsWith(NOTIFY_PREFIX) ||
+                                            key.startsWith(REGISTRY_PREFIX)) &&
                                     key.endsWith(suffix)
                         }
                 if (orphanKeys.isNotEmpty()) {
