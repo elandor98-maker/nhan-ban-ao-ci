@@ -308,7 +308,16 @@ public final class BlackBoxMediaContract {
                 "date_expires", "is_editable", "album_artist",
                 "author", "bitrate", "capture_framerate", "cd_track_number",
                 "compilation", "disc_number", "num_tracks", "writer",
-                "is_recording", "recording_id", "owner_package_name"}) {
+                "is_recording", "recording_id", "owner_package_name",
+                // 1.26: plain Files/Images metadata columns gallery
+                // queries legitimately filter on; rejecting the whole
+                // selection for one of these made the real query return
+                // null and the guest grid fall back to the (empty)
+                // virtual library. Still no _data/latitude/longitude.
+                "parent", "format", "storage_id", "is_private",
+                "picasa_id", "mini_thumb_magic", "is_hdr", "is_drm",
+                "exposure_time", "f_number", "iso", "focal_length",
+                "scene_capture_type"}) {
             SELECTION_COLUMNS.add(column);
         }
         for (String table : new String[]{
