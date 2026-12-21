@@ -3447,6 +3447,79 @@ public class BlackBoxMediaProvider extends ContentProvider {
         return finishMerged(rows, columns, sortOrder, uri, userId, false);
     }
 
+    /**
+     * Keep only the safe top-level AND clauses of a selection, slicing
+     * selectionArgs by each clause's placeholder count. Returns null
+     * when nothing was dropped (retry would be identical) or the
+     * placeholder/arg counts do not line up.
+     */
+    @Nullable
+    private static OwnerSelection stripUnsafeClauses(
+            @Nullable String selection, @Nullable String[] selectionArgs) {
+        if (selection == null) {
+            return null;
+        }
+        List<String> clauses = new ArrayList<>();
+        int depth = 0;
+        boolean inQuote = false;
+        int start = 0;
+        for (int i = 0; i < selection.length(); i++) {
+            char c = selection.charAt(i);
+            if (c == '\'') {
+                if (inQuote && i + 1 < selection.length()
+                        && selection.charAt(i + 1) == '\'') {
+                    i++;
+                } else {
+                    inQuote = !inQuote;
+                }
+            } else if (!inQuote && c == '(') {
+                depth++;
+            } else if (!inQuote && c == ')') {
+                depth--;
+            } else if (!inQuote && depth == 0
+                    && (c == 'a' || c == 'A')
+                    && selection.regionMatches(true, i, "and", 0, 3)
+                    && (i == 0 || !Character.isLetterOrDigit(selection.charAt(i - 1)))
+                    && (i + 3 >= selection.length()
+                            || !Character.isLetterOrDigit(selection.charAt(i + 3)))) {
+                clauses.add(selection.substring(start, i).trim());
+                start = i + 3;
+                i += 2;
+            }
+        }
+        clauses.add(selection.substring(start).trim());
+        List<String> kept = new ArrayList<>();
+        List<String> keptArgs = new ArrayList<>();
+        int argIndex = 0;
+        boolean dropped = false;
+        for (String clause : clauses) {
+            if (clause.isEmpty()) {
+                continue;
+            }
+            int placeholders = countPlaceholders(clause);
+            if (selectionArgs == null
+                    ? placeholders != 0
+                    : argIndex + placeholders > selectionArgs.length) {
+                return null;
+            }
+            if (BlackBoxMediaContract.isSafeSelection(clause)) {
+                kept.add(clause);
+                for (int i = 0; i < placeholders; i++) {
+                    keptArgs.add(selectionArgs[argIndex + i]);
+                }
+            } else {
+                dropped = true;
+            }
+            argIndex += placeholders;
+        }
+        if (!dropped) {
+            return null;
+        }
+        String joined = kept.isEmpty() ? null : String.join(" AND ", kept);
+        return new OwnerSelection(joined,
+                keptArgs.toArray(new String[0]));
+    }
+
     private Cursor queryMergedCollection(Uri uri, String[] projection, String selection,
                                          String[] selectionArgs, String sortOrder,
                                          int userId, boolean includeVirtual) {
@@ -3461,6 +3534,32 @@ public class BlackBoxMediaProvider extends ContentProvider {
         Cursor realCursor = queryRealMediaStore(uri, sanitizeProjection(augmented),
                 realSel.selection,
                 adjustOffsetArgs(realSel.selection, realSel.args), sourceSort);
+        if (realCursor == null && selection != null) {
+            // 1.26: a selection naming one non-whitelisted column
+            // (e.g. _data LIKE, parent=?) used to null the whole real
+            // query, so the guest grid fell back to the empty virtual
+            // library while the album list (different query) showed
+            // real thumbnails -- Facebook Lite Photo on device 21/12.
+            // Retry keeping only the safe top-level AND clauses; the
+            // dropped clause can only widen the set the guest could
+            // already enumerate unfiltered, never leak paths (the
+            // _data values served are mirror paths).
+            OwnerSelection stripped = stripUnsafeClauses(
+                    realSel.selection, realSel.args);
+            if (stripped != null) {
+                Slog.w(TAG, "query: retrying real collection with safe "
+                        + "clauses only band=" + idBand(uri));
+                if (top.niunaijun.blackbox.fake.PickerIntentRouter.isDiagGuest()) {
+                    top.niunaijun.blackbox.fake.PickerIntentRouter.diag(
+                            "Ảnh lọc bị chặn, thử lại lọc an toàn: "
+                                    + stripped.selection);
+                }
+                realCursor = queryRealMediaStore(uri,
+                        sanitizeProjection(augmented), stripped.selection,
+                        adjustOffsetArgs(stripped.selection, stripped.args),
+                        sourceSort);
+            }
+        }
         if (realCursor == null) {
             // Host lacks media permission or the real provider rejected the
             // query: keep the pre-1.11 virtual-only behavior rather than
