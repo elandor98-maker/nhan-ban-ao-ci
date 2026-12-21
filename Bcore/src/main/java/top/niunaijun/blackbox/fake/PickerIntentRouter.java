@@ -81,8 +81,22 @@ public final class PickerIntentRouter {
             if (last != null && now - last < 4000L) return;
             DIAG_LAST.put(message, now);
             DIAG_HANDLER.post(() -> {
+                // 1.27: toast with the GUEST activity context so it
+                // renders on the virtual display where the test
+                // screenshot can read it; host-context toasts land on
+                // the main display and were invisible in 1.26 evidence
+                // (grid still white, no diag readable).
+                Context ctx = guestActivityContext();
+                if (ctx == null) {
+                    try {
+                        ctx = BActivityThread.getApplication();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (ctx == null) {
+                    ctx = BlackBoxCore.getContext();
+                }
                 try {
-                    Context ctx = BlackBoxCore.getContext();
                     if (ctx != null) {
                         Toast.makeText(ctx, message, Toast.LENGTH_LONG).show();
                     }
@@ -91,6 +105,33 @@ public final class PickerIntentRouter {
             });
         } catch (Throwable ignored) {
         }
+    }
+
+    /** Current guest activity via ActivityThread.mActivities reflection. */
+    private static Context guestActivityContext() {
+        try {
+            Class<?> atClass = Class.forName("android.app.ActivityThread");
+            Object at = atClass.getMethod("currentActivityThread").invoke(null);
+            java.lang.reflect.Field field = atClass.getDeclaredField("mActivities");
+            field.setAccessible(true);
+            Object map = field.get(at);
+            if (map instanceof Map) {
+                for (Object record : ((Map<?, ?>) map).values()) {
+                    if (record == null) {
+                        continue;
+                    }
+                    java.lang.reflect.Field actField =
+                            record.getClass().getDeclaredField("activity");
+                    actField.setAccessible(true);
+                    Object activity = actField.get(record);
+                    if (activity instanceof Context) {
+                        return (Context) activity;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     public static String shortIntent(Intent intent) {
