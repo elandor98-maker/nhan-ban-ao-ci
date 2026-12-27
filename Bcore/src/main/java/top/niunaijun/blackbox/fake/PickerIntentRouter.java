@@ -6,15 +6,7 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.ResolveInfo;
-import android.os.Handler;
-import android.os.Looper;
-import android.widget.Toast;
 import android.util.Log;
-import android.net.Uri;
-import android.provider.MediaStore;
-import android.content.ContentValues;
-import android.database.Cursor;
-import java.io.OutputStream;
 
 import java.io.File;
 import java.io.FileWriter;
@@ -65,96 +57,72 @@ public final class PickerIntentRouter {
      * evidence nor block the reroute. Remove once the root cause
      * is fixed and verified on the real phone.
      */
-    private static final Map<String, Long> DIAG_LAST = new ConcurrentHashMap<>();
-    private static final Handler DIAG_HANDLER = new Handler(Looper.getMainLooper());
-    // 1.29: one priority diag (the media grid summary) owns the
-    // toast queue: it cancels whatever is showing, re-shows itself
-    // for ~12s, and every ordinary diag is dropped meanwhile.
-    private static volatile long DIAG_PRIORITY_UNTIL = 0L;
-    private static volatile Toast DIAG_CURRENT = null;
-
-    /**
-     * 1.30: append-only diag log file in the HOST app-specific
-     * external dir (Android/data/<host>/files/bbx-diag.log), readable
-     * over adb/bg_shell without root. Toasts proved unreliable for
-     * the grid query (1.29: priority toast never appeared -- the
-     * provider process gate/context differs from the guest), so
-     * every media query now also lands here, unsampled, capped by
-     * rotation at ~512KB. Diag only; remove with the toasts.
-     */
-    private static final Object DIAG_FILE_LOCK = new Object();
-
-    // 1.36: on-device evidence 21/12: bbx-diag.log in
-    // Android/data/<host>/files stayed at the 1.30 stamp (32 lines,
-    // 17:17) through 1.31-1.35 -- grid diag lines never landed in
-    // the file Termux/SAF reads, so every candidate-dir append in
-    // the host/grid process is either redirected by the box IO
-    // rules to a virtual path or failing silently. diagFile now
-    // ALSO (a) mirrors every line to logcat tag bbx-diag, and
-    // (b) appends via MediaStore Downloads, which the system
-    // media provider writes to the REAL Download/bbx-diag.log
-    // regardless of in-process IO redirection -- readable from
-    // Termux storage/downloads and any file manager. Candidate
-    // dirs stay as before. Write outcomes are counted and the
-    // last error kept, so a grid summary toast can prove which
-    // channel worked.
+    // 1.39 (anh chot 27/12): NO diagnostic toast on UI ever again.
+    // Diag goes only to logcat + ONE internal file per process with a
+    // unique name (filesDir/diag/bbx-diag-<stamp>-<pid>.log), written
+    // async on a single background thread so grid/launch/media paths
+    // never block on IO. No MediaStore, no external dirs: the old
+    // multi-dir + MediaStore Downloads appends collided on the shared
+    // bbx-diag.log name and surfaced "mediastore ..." errors in the
+    // long grid toast.
+    private static final java.util.concurrent.ExecutorService DIAG_EXEC =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "bbx-diag");
+                t.setDaemon(true);
+                return t;
+            });
+    private static volatile File DIAG_FILE = null;
     private static volatile int DIAG_WRITE_OK = 0;
     private static volatile int DIAG_WRITE_FAIL = 0;
     private static volatile String DIAG_LAST_ERROR = "-";
 
     public static String diagFileStatus() {
         return "ok=" + DIAG_WRITE_OK + " fail=" + DIAG_WRITE_FAIL
-                + " err=" + DIAG_LAST_ERROR;
+                + " err=" + DIAG_LAST_ERROR
+                + " file=" + (DIAG_FILE == null ? "-" : DIAG_FILE.getName());
+    }
+
+    private static File diagFileInternal() {
+        File f = DIAG_FILE;
+        if (f != null) return f;
+        synchronized (PickerIntentRouter.class) {
+            if (DIAG_FILE != null) return DIAG_FILE;
+            try {
+                Context ctx = BlackBoxCore.getContext();
+                if (ctx == null) return null;
+                File dir = new File(ctx.getFilesDir(), "diag");
+                if (!dir.isDirectory() && !dir.mkdirs()) return null;
+                String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
+                        .format(new Date());
+                DIAG_FILE = new File(dir, "bbx-diag-" + stamp + "-"
+                        + android.os.Process.myPid() + ".log");
+                return DIAG_FILE;
+            } catch (Throwable t) {
+                DIAG_LAST_ERROR = t.getClass().getSimpleName() + " " + t.getMessage();
+                return null;
+            }
+        }
     }
 
     public static void diagFile(String line) {
-        String stamp = new SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
-                .format(new Date());
-        String full = stamp + " " + line;
+        if (line == null) return;
+        final String full = new SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
+                .format(new Date()) + " " + line;
         try {
             Log.i("bbx-diag", full);
         } catch (Throwable ignored) {
         }
-        java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
-        java.util.List<File> candidates = new java.util.ArrayList<>();
         try {
-            candidates.add(new File(android.os.Environment
-                    .getExternalStorageDirectory(),
-                    "Android/data/" + BlackBoxCore.getHostPkg() + "/files"));
-        } catch (Throwable ignored) {
-        }
-        try {
-            candidates.add(android.os.Environment
-                    .getExternalStoragePublicDirectory(
-                            android.os.Environment.DIRECTORY_DOWNLOADS));
-        } catch (Throwable ignored) {
-        }
-        try {
-            Context ctx = BlackBoxCore.getContext();
-            if (ctx != null) {
-                File[] exts = ctx.getExternalFilesDirs(null);
-                if (exts != null) {
-                    for (File ext : exts) if (ext != null) candidates.add(ext);
-                }
-                File internal = ctx.getFilesDir();
-                if (internal != null) candidates.add(internal);
-            }
-        } catch (Throwable ignored) {
-        }
-        synchronized (DIAG_FILE_LOCK) {
-            for (File dir : candidates) {
+            DIAG_EXEC.execute(() -> {
                 try {
-                    if (dir == null) continue;
-                    String key = dir.getCanonicalPath();
-                    if (!seen.add(key)) continue;
-                    if (!dir.isDirectory() && !dir.mkdirs()) {
+                    File file = diagFileInternal();
+                    if (file == null) {
                         DIAG_WRITE_FAIL++;
-                        DIAG_LAST_ERROR = "mkdirs " + key;
-                        continue;
+                        return;
                     }
-                    File file = new File(dir, "bbx-diag.log");
                     if (file.length() > 512 * 1024) {
-                        File old = new File(dir, "bbx-diag.log.old");
+                        File old = new File(file.getParentFile(),
+                                file.getName() + ".old");
                         //noinspection ResultOfMethodCallIgnored
                         old.delete();
                         //noinspection ResultOfMethodCallIgnored
@@ -162,60 +130,15 @@ public final class PickerIntentRouter {
                     }
                     try (FileWriter writer = new FileWriter(file, true)) {
                         writer.write(full + "\n");
-                        writer.flush();
                     }
                     DIAG_WRITE_OK++;
                 } catch (Throwable t) {
                     DIAG_WRITE_FAIL++;
                     DIAG_LAST_ERROR = t.getClass().getSimpleName()
-                            + " " + dir + " " + t.getMessage();
+                            + " " + t.getMessage();
                 }
-            }
-            // MediaStore Downloads channel (API 29+): system writes
-            // the real file, bypassing in-process IO redirection.
-            try {
-                Context ctx = BlackBoxCore.getContext();
-                if (ctx != null
-                        && android.os.Build.VERSION.SDK_INT >= 29) {
-                    Uri collection = MediaStore.Downloads
-                            .getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
-                    Uri uri = null;
-                    try (Cursor c = ctx.getContentResolver().query(
-                            collection, new String[]{MediaStore.MediaColumns._ID},
-                            MediaStore.MediaColumns.DISPLAY_NAME + "=?",
-                            new String[]{"bbx-diag.log"}, null)) {
-                        if (c != null && c.moveToFirst()) {
-                            uri = android.content.ContentUris
-                                    .withAppendedId(collection, c.getLong(0));
-                        }
-                    }
-                    if (uri == null) {
-                        ContentValues values = new ContentValues();
-                        values.put(MediaStore.MediaColumns.DISPLAY_NAME,
-                                "bbx-diag.log");
-                        values.put(MediaStore.MediaColumns.MIME_TYPE,
-                                "text/plain");
-                        values.put(MediaStore.MediaColumns.RELATIVE_PATH,
-                                android.os.Environment.DIRECTORY_DOWNLOADS);
-                        uri = ctx.getContentResolver().insert(collection, values);
-                    }
-                    if (uri != null) {
-                        try (OutputStream out = ctx.getContentResolver()
-                                .openOutputStream(uri, "wa")) {
-                            if (out != null) {
-                                out.write((full + "\n")
-                                        .getBytes("UTF-8"));
-                                out.flush();
-                                DIAG_WRITE_OK++;
-                            }
-                        }
-                    }
-                }
-            } catch (Throwable t) {
-                DIAG_WRITE_FAIL++;
-                DIAG_LAST_ERROR = "mediastore "
-                        + t.getClass().getSimpleName() + " " + t.getMessage();
-            }
+            });
+        } catch (Throwable ignored) {
         }
     }
 
@@ -228,96 +151,24 @@ public final class PickerIntentRouter {
         }
     }
 
+    private static final Map<String, Long> DIAG_LAST = new ConcurrentHashMap<>();
+
     public static void diag(String message) {
-        // 1.26: diag toasts back ON for FB guests only (isDiagGuest
-        // gates callers): 1.25 on-device Photo -> Allow -> album list
-        // with real thumbnails but a completely white/empty grid, and
-        // the rationale dialog returns on the next Photo tap. Logcat
-        // is flooded (last-2000-lines window), so the toast row-count
-        // / selection evidence is the only readable channel. Remove
-        // once the grid shows selectable photos on the real phone.
-        // 1.29: permission/open-file/filter chatter flooded the
-        // toast queue in 1.27/1.28 and buried the grid summary --
-        // grant already proven granted [0,0,0], drop these for good.
-        if (message == null
-                || message.contains("Xin quyền")
-                || message.contains("REQUEST_PERMISSIONS")
-                || message.contains("permissioncontroller")
-                || message.startsWith("Mở file ảnh")
-                || message.startsWith("Ảnh lọc bị chặn")
-                || message.startsWith("AM mở")) {
-            return;
-        }
+        // 1.39: never toast. Throttled file/logcat only.
+        if (message == null) return;
         try {
             long now = System.currentTimeMillis();
-            if (now < DIAG_PRIORITY_UNTIL) return;
             Long last = DIAG_LAST.get(message);
             if (last != null && now - last < 4000L) return;
             DIAG_LAST.put(message, now);
-            DIAG_HANDLER.post(() -> {
-                // 1.27: toast with the GUEST activity context so it
-                // renders on the virtual display where the test
-                // screenshot can read it; host-context toasts land on
-                // the main display and were invisible in 1.26 evidence
-                // (grid still white, no diag readable).
-                Context ctx = guestActivityContext();
-                if (ctx == null) {
-                    try {
-                        ctx = BActivityThread.getApplication();
-                    } catch (Throwable ignored) {
-                    }
-                }
-                if (ctx == null) {
-                    ctx = BlackBoxCore.getContext();
-                }
-                try {
-                    if (ctx != null) {
-                        DIAG_CURRENT = Toast.makeText(ctx, message, Toast.LENGTH_LONG);
-                        DIAG_CURRENT.show();
-                    }
-                } catch (Throwable ignored) {
-                }
-            });
+            diagFile(message);
         } catch (Throwable ignored) {
         }
     }
 
-    /**
-     * 1.29: grid summary toast. Cancels the toast currently on
-     * screen, blocks ordinary diag for 12s, and re-shows at
-     * 0/4/8s so one screenshot in that window always reads it.
-     */
+    /** 1.39: formerly the long grid-summary toast; now file only. */
     public static void diagPriority(String message) {
-        try {
-            long now = System.currentTimeMillis();
-            Long last = DIAG_LAST.get(message);
-            if (last != null && now - last < 4000L) return;
-            DIAG_LAST.put(message, now);
-            DIAG_PRIORITY_UNTIL = now + 12000L;
-            for (long delay : new long[]{0L, 4000L, 8000L}) {
-                DIAG_HANDLER.postDelayed(() -> {
-                    Context ctx = guestActivityContext();
-                    if (ctx == null) {
-                        try {
-                            ctx = BActivityThread.getApplication();
-                        } catch (Throwable ignored) {
-                        }
-                    }
-                    if (ctx == null) {
-                        ctx = BlackBoxCore.getContext();
-                    }
-                    try {
-                        if (DIAG_CURRENT != null) DIAG_CURRENT.cancel();
-                        if (ctx != null) {
-                            DIAG_CURRENT = Toast.makeText(ctx, message, Toast.LENGTH_LONG);
-                            DIAG_CURRENT.show();
-                        }
-                    } catch (Throwable ignored) {
-                    }
-                }, delay);
-            }
-        } catch (Throwable ignored) {
-        }
+        diagFile(message);
     }
 
     /** Current guest activity via ActivityThread.mActivities reflection. */

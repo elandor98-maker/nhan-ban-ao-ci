@@ -1152,19 +1152,11 @@ class AppsRepository {
                 gridDiag("restore failed: ${e.message}")
             }
             gridDiag("done total=${appInfoList.size} restored=$restored failed=$failedUserIds cards=${appInfoList.map { "${it.name}/${it.packageName}@${if (it.linkedUserId >= 0) it.linkedUserId else displayUserId}" }}")
-            // 1.36: file channel proved unreadable on device (log
-            // frozen at 1.30 stamp), so the grid summary also goes
-            // out as a priority toast + write-status: one screenshot
-            // of the grid proves users/total/restored and whether
-            // diagFile writes land anywhere.
-            try {
-                top.niunaijun.blackbox.fake.PickerIntentRouter.diagPriority(
-                        "Lưới: total=${appInfoList.size} restored=$restored " +
-                                "users=${core.users.map { it.id }} restoredSpaces=$restoredSpaces failed=$failedUserIds " +
-                                "diag=${top.niunaijun.blackbox.fake.PickerIntentRouter.diagFileStatus()}")
-            } catch (e: Exception) {
-                Log.w(TAG, "grid toast failed: ${e.message}")
-            }
+            // 1.39 (anh chot 27/12): grid summary to internal diag
+            // file only -- no long toast on the UI.
+            gridDiag("summary total=${appInfoList.size} restored=$restored " +
+                    "users=${core.users.map { it.id }} restoredSpaces=$restoredSpaces " +
+                    "failed=$failedUserIds diag=${top.niunaijun.blackbox.fake.PickerIntentRouter.diagFileStatus()}")
             return failedUserIds.isEmpty()
         } catch (e: Exception) {
             Log.e(TAG, "Error in appendLinkedInstances: ${e.message}")

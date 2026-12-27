@@ -18,7 +18,14 @@ object BlackBoxGuestGalleryInstaller {
     // handler inside the box — the upload button did nothing.
     private const val STUB_VERSION_CODE = 5
 
+    // 1.39: spaces already verified current in this process skip the
+    // getInstalledPackages IPC on every launch (Facebook2/Facebook/
+    // Firefox open path). A space verified once stays verified until
+    // process death; install/update still runs when not cached.
+    private val verifiedUsers = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+
     fun ensureInstalled(context: Context, userId: Int): Boolean {
+        if (verifiedUsers.contains(userId)) return true
         val blackBoxCore = BlackBoxCore.get()
         val installedVersion = try {
             blackBoxCore.getInstalledPackages(0, userId)
@@ -29,6 +36,7 @@ object BlackBoxGuestGalleryInstaller {
             null
         }
         if (installedVersion != null && installedVersion >= STUB_VERSION_CODE) {
+            verifiedUsers.add(userId)
             return true
         }
         val tempApk = File(context.cacheDir, ASSET_NAME)
@@ -44,6 +52,7 @@ object BlackBoxGuestGalleryInstaller {
                 "install stub user=$userId from=$installedVersion " +
                     "to=$STUB_VERSION_CODE success=${result.success}"
             )
+            if (result.success) verifiedUsers.add(userId)
             result.success
         } catch (e: Exception) {
             Log.w(TAG, "install stub failed user=$userId: ${e.message}")
