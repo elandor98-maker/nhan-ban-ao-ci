@@ -458,6 +458,11 @@ class AppsRepository {
                                     "com.onebitmonochrome.blackboxgallery") {
                         return@forEachIndexed
                     }
+                    // 1.53: explicitly deleted clones never resurrect,
+                    // even if core still lists the package (ghost card).
+                    if (InstanceStore.isDeleted(applicationInfo.packageName, userId)) {
+                        return@forEachIndexed
+                    }
 
                     // Nhan Ban Ao 1.3: a custom instance name (keyed by
                     // package + this user) replaces the plain app label.
@@ -1617,15 +1622,10 @@ class AppsRepository {
 
     fun unInstall(packageName: String, userID: Int, resultLiveData: MutableLiveData<String>) {
         try {
-            BlackBoxCore.get().uninstallPackageAsUser(packageName, userID)
-            val stillInstalled = try {
-                BlackBoxCore.get().isInstalled(packageName, userID)
-            } catch (e: Exception) { false }
-            if (stillInstalled) {
-                resultLiveData.postValue("Gỡ chưa được, bản nhân vẫn còn")
-                return
-            }
+            // 1.53: tombstone FIRST — ghost cards whose core uninstall
+            // silently fails must still disappear and never resurrect.
             InstanceStore.markDeleted(packageName, userID)
+            BlackBoxCore.get().uninstallPackageAsUser(packageName, userID)
             updateAppSortList(userID, packageName, false)
             // Nhan Ban Ao 1.3: the instance's custom name and every grid link
             // pointing at it die together with the instance.
