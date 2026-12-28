@@ -92,6 +92,7 @@ object InstanceStore {
     // commit carrying registry + custom name + link + grid-order
     // keys together, before the success toast is even posted.
     private const val REGISTRY_PREFIX = "InstanceRegistry_"
+    private const val DELETED_PREFIX = "InstanceDeleted_"
 
     private val prefs get() = AppManager.mRemarkSharedPreferences
 
@@ -339,6 +340,7 @@ object InstanceStore {
     ): Boolean {
         return try {
             val editor = prefs.edit()
+            editor.remove("$DELETED_PREFIX${packageName}_$targetUserId")
             val cleanLabel = label.trim().ifEmpty { packageName }
             editor.putString(
                     "$REGISTRY_PREFIX${packageName}_$targetUserId",
@@ -393,7 +395,7 @@ object InstanceStore {
             var added = 0
             for ((key, label) in instances) {
                 val regKey = "$REGISTRY_PREFIX${key.first}_${key.second}"
-                if (!prefs.contains(regKey)) {
+                if (!prefs.contains(regKey) && !isDeleted(key.first, key.second)) {
                     editor.putString(
                             regKey,
                             "${label.trim().ifEmpty { key.first }}|" +
@@ -438,6 +440,39 @@ object InstanceStore {
             prefs.edit().remove("$REGISTRY_PREFIX${packageName}_$userId").commit()
         } catch (e: Exception) {
             Log.e(TAG, "clearRegistry failed: ${e.message}")
+        }
+    }
+
+    fun isDeleted(packageName: String, userId: Int): Boolean =
+        try { prefs.contains("$DELETED_PREFIX${packageName}_$userId") } catch (e: Exception) { false }
+
+    /** Tombstone: restore must never resurrect an explicitly deleted clone
+     * from leftover grid-order / base.apk / data-dir evidence. Clears every
+     * grid evidence for this instance in one synchronous commit. */
+    fun markDeleted(packageName: String, userId: Int) {
+        try {
+            val editor = prefs.edit()
+            editor.putLong("$DELETED_PREFIX${packageName}_$userId", System.currentTimeMillis())
+            editor.remove("$REGISTRY_PREFIX${packageName}_$userId")
+            editor.remove("$NAME_PREFIX${packageName}_$userId")
+            val mergedKey = "$packageName@$userId"
+            for ((key, value) in prefs.all) {
+                val raw = value as? String ?: continue
+                if (key.startsWith(GRID_ORDER_PREFIX)) {
+                    val kept = raw.split(",").map { it.trim() }
+                        .filter { it.isNotEmpty() && it != mergedKey && it != packageName }
+                    if (kept.isEmpty()) editor.remove(key)
+                    else editor.putString(key, kept.joinToString(","))
+                } else if (key.startsWith(LINKS_PREFIX)) {
+                    val kept = raw.split(",").map { it.trim() }
+                        .filter { it.isNotEmpty() && it != "$packageName:$userId" }
+                    if (kept.isEmpty()) editor.remove(key)
+                    else editor.putString(key, kept.joinToString(","))
+                }
+            }
+            editor.commit()
+        } catch (e: Exception) {
+            Log.e(TAG, "markDeleted failed: ${e.message}")
         }
     }
 

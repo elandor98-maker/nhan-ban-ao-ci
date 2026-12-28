@@ -1104,6 +1104,7 @@ class AppsRepository {
                 for ((key, label) in candidates) {
                     val (packageName, ownerUserId) = key
                     if (key in shown) continue
+                    if (InstanceStore.isDeleted(packageName, ownerUserId)) continue
                     val dataDir = try {
                         BEnvironment.getDataDir(packageName, ownerUserId)
                     } catch (e: Exception) { null }
@@ -1617,6 +1618,14 @@ class AppsRepository {
     fun unInstall(packageName: String, userID: Int, resultLiveData: MutableLiveData<String>) {
         try {
             BlackBoxCore.get().uninstallPackageAsUser(packageName, userID)
+            val stillInstalled = try {
+                BlackBoxCore.get().isInstalled(packageName, userID)
+            } catch (e: Exception) { false }
+            if (stillInstalled) {
+                resultLiveData.postValue("Gỡ chưa được, bản nhân vẫn còn")
+                return
+            }
+            InstanceStore.markDeleted(packageName, userID)
             updateAppSortList(userID, packageName, false)
             // Nhan Ban Ao 1.3: the instance's custom name and every grid link
             // pointing at it die together with the instance.
