@@ -139,6 +139,10 @@ class BlackBoxLoader {
                                         userId: Int
                                 ) {
                                     try {
+                                        if ((packageName == "com.zhiliaoapp.musically" || packageName == "com.ss.android.ugc.trill")
+                                            && DeviceSpoofManager.isFakeLookingProfile(DeviceSpoofManager.getProfile(userId))) {
+                                            DeviceSpoofManager.generateRandomProfile(userId)
+                                        }
                                         DeviceSpoofManager.applyToCurrentProcess(userId)
                                         Log.d(
                                                 TAG,

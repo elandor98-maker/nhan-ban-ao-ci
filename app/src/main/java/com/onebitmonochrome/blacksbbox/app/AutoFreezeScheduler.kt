@@ -1,10 +1,15 @@
 package com.onebitmonochrome.blacksbbox.app
 
 import android.content.Context
+import android.content.Intent
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import top.niunaijun.blackbox.BlackBoxCore
 import top.niunaijun.blackbox.core.env.ExternalActivityGuard
 
@@ -78,9 +83,10 @@ import top.niunaijun.blackbox.core.env.ExternalActivityGuard
  */
 object AutoFreezeScheduler {
     private const val TAG = "AutoFreezeScheduler"
-    private const val PREFS_NAME = "AutoFreezeScheduler"
-    private const val KEY_FOREGROUND_OWNER = "foreground_owner"
-    private const val KEY_FOREGROUND_HEARTBEAT_MS = "foreground_heartbeat_ms"
+    // Shared with CloneKeepAliveService's self-stop poll (1.51).
+    const val PREFS_NAME = "AutoFreezeScheduler"
+    const val KEY_FOREGROUND_OWNER = "foreground_owner"
+    const val KEY_FOREGROUND_HEARTBEAT_MS = "foreground_heartbeat_ms"
     private const val KEY_FREEZE_DEADLINE_MS = "freeze_deadline_ms"
 
     // 1.13 cross-review: instances already frozen for one deadline.
@@ -95,12 +101,15 @@ object AutoFreezeScheduler {
     /** 10 minutes after leaving a clone, everything in the box stops. */
     const val FREEZE_DELAY_MS = 600_000L
 
-    private const val HEARTBEAT_INTERVAL_MS = 60_000L
+    // 1.51 (hay out): 30s beat on a background thread. The old 60s
+    // beat ran on the guest MAIN thread and commit()ed prefs there,
+    // so a heavy clone (TikTok/Facebook scrolling) could delay it
+    // past the stale limit and look dead while the user was inside.
+    private const val HEARTBEAT_INTERVAL_MS = 30_000L
 
     // A foreground owner whose heartbeat is older than this is treated as
     // gone (its process was killed while on screen, so no exit event ever
-    // armed a deadline). Three missed heartbeats of slack so a busy main
-    // thread in the foreground clone never looks dead.
+    // armed a deadline). Six missed 30s beats of slack.
     private const val FOREGROUND_STALE_MS = 180_000L
 
     // While an external-flow guard holds one clone back, re-check
@@ -112,8 +121,13 @@ object AutoFreezeScheduler {
     private const val GUARD_RECHECK_MAX_MS = 300_000L
 
     private val handler = Handler(Looper.getMainLooper())
-    private val heartbeats = ConcurrentHashMap<String, Runnable>()
+    private val heartbeats = ConcurrentHashMap<String, ScheduledFuture<*>>()
     private val pendingChecks = ConcurrentHashMap<String, Runnable>()
+    private val keepAliveStarted = ConcurrentHashMap.newKeySet<String>()
+    private val heartbeatExecutor =
+            Executors.newSingleThreadScheduledExecutor { runnable ->
+                Thread(runnable, "clone-heartbeat").apply { isDaemon = true }
+            }
 
     private data class Instance(val packageName: String, val userId: Int) {
         val key: String
@@ -137,6 +151,7 @@ object AutoFreezeScheduler {
         cancelPendingCheck(instance.key)
         recordForeground(instance)
         startHeartbeat(instance)
+        startKeepAlive(instance)
         Log.d(TAG, "Clone entered, freeze countdown cancelled: ${instance.key}")
     }
 
@@ -149,6 +164,7 @@ object AutoFreezeScheduler {
     fun onCloneExited(packageName: String?, userId: Int) {
         val instance = instanceOf(packageName, userId) ?: return
         stopHeartbeat(instance.key)
+        stopKeepAlive(instance)
         val now = System.currentTimeMillis()
         val prefs = prefs()
         val owner = prefs.getString(KEY_FOREGROUND_OWNER, null)
@@ -190,7 +206,7 @@ object AutoFreezeScheduler {
         val hasDeadline = prefs.contains(KEY_FREEZE_DEADLINE_MS)
         val hasFrozenMarks = prefs.contains(KEY_FROZEN_INSTANCES)
         if (owner == instance.key && !hasDeadline && !hasFrozenMarks &&
-                now - heartbeatMs < 50_000L) {
+                now - heartbeatMs < 25_000L) {
             return
         }
         prefs.edit()
@@ -208,22 +224,77 @@ object AutoFreezeScheduler {
         if (heartbeats.containsKey(instance.key)) {
             return
         }
-        lateinit var runnable: Runnable
-        runnable = Runnable {
-            // Only keep beating while this clone is still entered; the
-            // exit path removes the runnable, this is just belt and
-            // braces against a beat already queued when it stopped.
-            if (heartbeats[instance.key] === runnable) {
-                recordForeground(instance)
-                handler.postDelayed(runnable, HEARTBEAT_INTERVAL_MS)
-            }
-        }
-        heartbeats[instance.key] = runnable
-        handler.postDelayed(runnable, HEARTBEAT_INTERVAL_MS)
+        // 1.51: background executor, never the guest main thread, so
+        // a busy/heavy clone cannot starve its own heartbeat.
+        val future = heartbeatExecutor.scheduleWithFixedDelay(
+                {
+                    try {
+                        if (heartbeats.containsKey(instance.key)) {
+                            recordForeground(instance)
+                        }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Heartbeat failed for ${instance.key}: ${e.message}")
+                    }
+                },
+                HEARTBEAT_INTERVAL_MS, HEARTBEAT_INTERVAL_MS, TimeUnit.MILLISECONDS
+        )
+        heartbeats[instance.key] = future
     }
 
     private fun stopHeartbeat(key: String) {
-        heartbeats.remove(key)?.let { handler.removeCallbacks(it) }
+        heartbeats.remove(key)?.cancel(false)
+    }
+
+    /**
+     * 1.51: foreground service in this guest process while the clone
+     * is open (see CloneKeepAliveService). Started once per entry;
+     * self-stops when the owner record moves on, because stopService
+     * from a guest may be intercepted by BlackBox's AMS proxy.
+     * Failure is non-fatal: the clone runs as before, unprotected.
+     */
+    private fun startKeepAlive(instance: Instance) {
+        if (!keepAliveStarted.add(instance.key)) return
+        try {
+            val serviceClass = CloneKeepAliveService.classForCurrentProcess()
+            if (serviceClass == null) {
+                keepAliveStarted.remove(instance.key)
+                return
+            }
+            val context = App.getContext()
+            val intent = Intent(context, serviceClass)
+                    .putExtra(CloneKeepAliveService.EXTRA_INSTANCE_KEY, instance.key)
+            val started = if (Build.VERSION.SDK_INT >= 26) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+            diag("keepalive start requested owner=${instance.key} result=$started")
+        } catch (e: Exception) {
+            keepAliveStarted.remove(instance.key)
+            Log.e(TAG, "Keep-alive start failed for ${instance.key}: ${e.message}")
+            diag("keepalive start FAILED owner=${instance.key} err=${e.message}")
+        }
+    }
+
+    private fun stopKeepAlive(instance: Instance) {
+        if (!keepAliveStarted.remove(instance.key)) return
+        try {
+            val serviceClass = CloneKeepAliveService.classForCurrentProcess() ?: return
+            val context = App.getContext()
+            context.stopService(Intent(context, serviceClass))
+        } catch (e: Exception) {
+            // Expected to sometimes be blocked by the AMS proxy; the
+            // service's own poll stops it within ~30s of the exit.
+            Log.d(TAG, "Keep-alive stop not delivered for ${instance.key}: ${e.message}")
+        }
+    }
+
+    private fun diag(line: String) {
+        try {
+            top.niunaijun.blackbox.fake.PickerIntentRouter.diagFile(line)
+        } catch (e: Exception) {
+            Log.i(TAG, line)
+        }
     }
 
     private fun scheduleCheck(instance: Instance, delayMs: Long) {
@@ -263,10 +334,25 @@ object AutoFreezeScheduler {
                 scheduleCheck(instance, deadlineMs - now)
                 return
             }
-            // No clone in use and the deadline is reached (or was never
-            // armed because the foreground clone's process died on
-            // screen, leaving a stale owner and no deadline; this check
-            // firing 10 minutes after an exit is then the freeze).
+            if (!owner.isNullOrEmpty() && deadlineMs <= heartbeatMs) {
+                // 1.51 (hay out): an owner record exists and no exit
+                // armed a deadline AFTER its last heartbeat. Either
+                // the user is still inside that clone and its
+                // heartbeat is merely delayed, or its process died
+                // on screen (already dead, nothing to protect by
+                // freezing). Freezing here is exactly how a clone in
+                // use gets killed; never do it. Re-check in 5
+                // minutes: a real exit removes the owner and arms a
+                // deadline after the last heartbeat, which passes.
+                diag(
+                        "freeze check held: owner=$owner heartbeatAgeMs=${now - heartbeatMs} " +
+                                "deadlineMs=$deadlineMs (no exit after last heartbeat)"
+                )
+                scheduleCheck(instance, GUARD_RECHECK_MAX_MS)
+                return
+            }
+            // No clone in use and the deadline is reached, armed by a
+            // real exit after the last heartbeat.
             val instances = listAllInstances(instance)
             // 1.13: only the guarded clone is postponed (60-minute
             // guard); every other clone still freezes at 10 minutes.
@@ -400,6 +486,17 @@ object AutoFreezeScheduler {
         // external flow. A fresh owner aborts the rest of the
         // freeze; a guarded target is skipped for this cycle.
         fun stopOne(target: Instance): Boolean {
+            // 1.51: an owner heartbeat NEWER than the deadline means
+            // someone re-entered after this freeze was armed, even if
+            // that heartbeat has since gone stale-looking.
+            val ownerPrefs = prefs()
+            val ownerNow = ownerPrefs.getString(KEY_FOREGROUND_OWNER, null)
+            val heartbeatNow = ownerPrefs.getLong(KEY_FOREGROUND_HEARTBEAT_MS, 0L)
+            if (!ownerNow.isNullOrEmpty() && heartbeatNow >= deadlineMs && deadlineMs > 0L) {
+                diag("freeze aborted before ${target.key}: owner=$ownerNow beat after deadline")
+                abortedForOwner = true
+                return false
+            }
             val freshOwner = freshForegroundOwner()
             if (freshOwner != null) {
                 Log.d(

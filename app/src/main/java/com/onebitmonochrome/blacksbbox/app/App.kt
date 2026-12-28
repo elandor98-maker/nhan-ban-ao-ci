@@ -68,6 +68,15 @@ class App : Application() {
         try {
             super.onCreate()
 
+            // Nhan Ban Ao 1.51 (hay out): crash handler + historical
+            // exit reasons into the diag file, in every process
+            // (main/server/guest). Guarded inside ExitDiag.
+            try {
+                ExitDiag.install(this)
+            } catch (e: Exception) {
+                Log.e("App", "Error installing ExitDiag: ${e.message}")
+            }
+
             // Nhan Ban Ao 1.9: one-time reset of settings stored by the
             // removed Settings screen, back to the automatic defaults.
             // Without this, a value flipped in an older version (dark

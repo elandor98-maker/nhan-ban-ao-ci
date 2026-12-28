@@ -25,6 +25,7 @@ public final class DeviceSpoofManager {
     private static final String KEY_FINGERPRINT = "fingerprint_";
     private static final String KEY_SERIAL = "serial_";
     private static final String KEY_ANDROID_ID = "android_id_";
+    private static final String KEY_BOARD="board_",KEY_HW="hardware_",KEY_DISPLAY="display_",KEY_BUILDID="buildid_",KEY_INCR="incremental_",KEY_BOOT="bootloader_";
 
     private DeviceSpoofManager() {
     }
@@ -46,7 +47,13 @@ public final class DeviceSpoofManager {
                 valueOrDefault(prefs.getString(KEY_PRODUCT + userId, null), defaults.product),
                 valueOrDefault(prefs.getString(KEY_FINGERPRINT + userId, null), defaults.fingerprint),
                 valueOrDefault(prefs.getString(KEY_SERIAL + userId, null), defaults.serial),
-                valueOrDefault(prefs.getString(KEY_ANDROID_ID + userId, null), defaults.androidId)
+                valueOrDefault(prefs.getString(KEY_ANDROID_ID + userId, null), defaults.androidId),
+                valueOrDefault(prefs.getString(KEY_BOARD + userId, null), defaults.board),
+                valueOrDefault(prefs.getString(KEY_HW + userId, null), defaults.hardware),
+                valueOrDefault(prefs.getString(KEY_DISPLAY + userId, null), defaults.display),
+                valueOrDefault(prefs.getString(KEY_BUILDID + userId, null), defaults.buildId),
+                valueOrDefault(prefs.getString(KEY_INCR + userId, null), defaults.incremental),
+                valueOrDefault(prefs.getString(KEY_BOOT + userId, null), defaults.bootloader)
         );
     }
 
@@ -146,10 +153,39 @@ public final class DeviceSpoofManager {
      * user's profile (same derivation as a manual save: brand/device/product/
      * fingerprint/serial are derived consistently), and returns the profile.
      */
+    // 1.50: full coherent REAL device identities (codename/board/hardware/
+    // fingerprint all match the model). Old generated profiles used slug
+    // codenames + "BBX1.../BBB001" fingerprints - an instant virtual-device
+    // tell for TikTok. {manufacturer,brand,model,device,product,board,hardware,fingerprint,bootloader}
+    private static final String[][] REAL_PROFILES = {
+        {"Google","google","Pixel 8","shiba","shiba","shiba","shiba","google/shiba/shiba:14/AP1A.240505.005/11403141:user/release-keys","shiba-14.0-11403141"},
+        {"Google","google","Pixel 8 Pro","husky","husky","husky","husky","google/husky/husky:14/AP1A.240505.005/11403141:user/release-keys","husky-14.0-11403141"},
+        {"Google","google","Pixel 7","panther","panther","panther","panther","google/panther/panther:14/AP1A.240305.019.A1/11445699:user/release-keys","panther-14.0-11445699"},
+        {"Google","google","Pixel 7 Pro","cheetah","cheetah","cheetah","cheetah","google/cheetah/cheetah:14/AP1A.240305.019.A1/11445699:user/release-keys","cheetah-14.0-11445699"},
+        {"samsung","samsung","SM-S921B","e1s","e1sxxx","universal2400","samsungexynos2400","samsung/e1sxxx/e1s:14/UP1A.231005.007/S921BXXU1AWM9:user/release-keys","S921BXXU1AWM9"},
+        {"samsung","samsung","SM-S911B","dm1q","dm1qxxx","kalama","qcom","samsung/dm1qxxx/dm1q:14/UP1A.231005.007/S911BXXS3CXA2:user/release-keys","S911BXXS3CXA2"},
+        {"samsung","samsung","SM-A546B","a54x","a54xnsxx","s5e8835","samsungexynos1380","samsung/a54xnsxx/a54x:14/UP1A.231005.007/A546BXXU7CXD2:user/release-keys","A546BXXU7CXD2"},
+        {"Xiaomi","Xiaomi","23127PN0CG","houji","houji","kalama","qcom","Xiaomi/houji/houji:14/UKQ1.230804.001/V816.0.28.0.UNCMIXM:user/release-keys","unknown"},
+        {"Xiaomi","Redmi","23090RA98G","marble","marble","taro","qcom","Redmi/marble_global/marble:14/UKQ1.230804.001/V816.0.7.0.UMRMIXM:user/release-keys","unknown"},
+        {"OnePlus","OnePlus","CPH2581","OP595DL1","CPH2581","kalama","qcom","OnePlus/CPH2581/OP595DL1:14/UKQ1.230924.001/R.1a2b3c:user/release-keys","unknown"},
+    };
+    public static boolean isFakeLookingProfile(DeviceSpoofProfile p) {
+        return p == null || p.fingerprint == null || p.fingerprint.contains("BBX") || p.fingerprint.contains("BBB")
+            || "1A2B3C4D5E6F".equals(p.serial);
+    }
     public static DeviceSpoofProfile generateRandomProfile(int userId) {
-        String[] pair = REAL_DEVICES[SECURE_RANDOM.nextInt(REAL_DEVICES.length)];
-        saveUserProfile(userId, pair[0], pair[1], randomAndroidId());
-        return getProfile(userId);
+        String[] d = REAL_PROFILES[SECURE_RANDOM.nextInt(REAL_PROFILES.length)];
+        String serial = randomSerial();
+        DeviceSpoofProfile profile = new DeviceSpoofProfile(d[0],d[1],d[2],d[3],d[4],d[7],serial,randomAndroidId(),
+            d[5],d[6],d[7].split(":")[1].split("/")[1],d[7].split(":")[1].split("/")[1],d[7].split(":")[1].split("/")[2].split(":")[0],d[8]);
+        saveFullProfile(userId, profile);
+        return profile;
+    }
+    private static String randomSerial() {
+        String chars = "0123456789ABCDEFGHJKLMNPRSTUVWXYZ";
+        StringBuilder sb = new StringBuilder(12);
+        for (int i=0;i<12;i++) sb.append(chars.charAt(SECURE_RANDOM.nextInt(chars.length())));
+        return sb.toString();
     }
 
     public static void saveUserProfile(int userId, String manufacturer, String model, String androidId) {
@@ -180,6 +216,12 @@ public final class DeviceSpoofManager {
                 .putString(KEY_FINGERPRINT + userId, profile.fingerprint)
                 .putString(KEY_SERIAL + userId, profile.serial)
                 .putString(KEY_ANDROID_ID + userId, profile.androidId)
+                .putString(KEY_BOARD + userId, profile.board)
+                .putString(KEY_HW + userId, profile.hardware)
+                .putString(KEY_DISPLAY + userId, profile.display)
+                .putString(KEY_BUILDID + userId, profile.buildId)
+                .putString(KEY_INCR + userId, profile.incremental)
+                .putString(KEY_BOOT + userId, profile.bootloader)
                 .commit();
     }
 

@@ -30,6 +30,12 @@
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="29" />
     <uses-permission android:name="com.samsung.android.samsungaccount.permission.ACCOUNT_MANAGER" />
+    <!-- Nhan Ban Ao 1.51 (hay out): foreground service inside the
+         guest process while a clone is open, so HyperOS does not
+         kill the clone mid-use. Already merged from Bcore; declared
+         explicitly like CAMERA above. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
 
     <application
@@ -149,6 +155,99 @@
                 <action android:name="android.intent.action.MAIN" />
             </intent-filter>
         </activity>
+
+        <!-- Nhan Ban Ao 1.51: one keep-alive FGS per guest
+             process :p0..:p9 (see CloneKeepAliveService). -->
+        <service
+            android:name=".app.CloneKeepAliveService$P0"
+            android:exported="false"
+            android:process=":p0"
+            android:foregroundServiceType="specialUse">
+            <meta-data
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keep the open cloned app alive while in use" />
+        </service>
+        <service
+            android:name=".app.CloneKeepAliveService$P1"
+            android:exported="false"
+            android:process=":p1"
+            android:foregroundServiceType="specialUse">
+            <meta-data
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keep the open cloned app alive while in use" />
+        </service>
+        <service
+            android:name=".app.CloneKeepAliveService$P2"
+            android:exported="false"
+            android:process=":p2"
+            android:foregroundServiceType="specialUse">
+            <meta-data
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keep the open cloned app alive while in use" />
+        </service>
+        <service
+            android:name=".app.CloneKeepAliveService$P3"
+            android:exported="false"
+            android:process=":p3"
+            android:foregroundServiceType="specialUse">
+            <meta-data
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keep the open cloned app alive while in use" />
+        </service>
+        <service
+            android:name=".app.CloneKeepAliveService$P4"
+            android:exported="false"
+            android:process=":p4"
+            android:foregroundServiceType="specialUse">
+            <meta-data
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keep the open cloned app alive while in use" />
+        </service>
+        <service
+            android:name=".app.CloneKeepAliveService$P5"
+            android:exported="false"
+            android:process=":p5"
+            android:foregroundServiceType="specialUse">
+            <meta-data
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keep the open cloned app alive while in use" />
+        </service>
+        <service
+            android:name=".app.CloneKeepAliveService$P6"
+            android:exported="false"
+            android:process=":p6"
+            android:foregroundServiceType="specialUse">
+            <meta-data
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keep the open cloned app alive while in use" />
+        </service>
+        <service
+            android:name=".app.CloneKeepAliveService$P7"
+            android:exported="false"
+            android:process=":p7"
+            android:foregroundServiceType="specialUse">
+            <meta-data
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keep the open cloned app alive while in use" />
+        </service>
+        <service
+            android:name=".app.CloneKeepAliveService$P8"
+            android:exported="false"
+            android:process=":p8"
+            android:foregroundServiceType="specialUse">
+            <meta-data
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keep the open cloned app alive while in use" />
+        </service>
+        <service
+            android:name=".app.CloneKeepAliveService$P9"
+            android:exported="false"
+            android:process=":p9"
+            android:foregroundServiceType="specialUse">
+            <meta-data
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keep the open cloned app alive while in use" />
+        </service>
 
         <provider
             android:name="androidx.core.content.FileProvider"
