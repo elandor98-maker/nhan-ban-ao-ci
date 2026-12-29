@@ -1187,16 +1187,37 @@ class AppsRepository {
      */
     private fun applyGridOrder(displayUserId: Int, appInfoList: MutableList<AppInfo>) {
         try {
+            if (appInfoList.size < 2) return
             val order = InstanceStore.getGridOrder(displayUserId)
-            if (order.isEmpty() || appInfoList.size < 2) return
             val indexByKey = HashMap<String, Int>(order.size)
-            order.forEachIndexed { index, key -> indexByKey[key] = index }
+            order.forEachIndexed { index, key -> indexByKey.putIfAbsent(key, index) }
+            // 1.55: a clone missing from the saved order (created via a
+            // path that never recorded it) used to float wherever the
+            // native/linked enumeration put it -- the new TikTok 2 card
+            // jumped to the front on 29/12. Missing entries now append
+            // deterministically (oldest registry record first, then
+            // package, then owner space) and the FULL order is
+            // persisted once, so exit/reopen can never reshuffle.
+            val registry = InstanceStore.getAllRegistryInstances()
+            fun createdAt(info: AppInfo): Long {
+                val owner = if (info.linkedUserId >= 0) info.linkedUserId else displayUserId
+                val raw = registry[info.packageName to owner] ?: return Long.MAX_VALUE
+                return raw.substringAfterLast('|').toLongOrNull() ?: Long.MAX_VALUE
+            }
             val sorted =
                     appInfoList.sortedWith(
-                            compareBy { indexByKey[gridOrderKey(it)] ?: Int.MAX_VALUE }
+                            compareBy<AppInfo> { indexByKey[gridOrderKey(it)] ?: Int.MAX_VALUE }
+                                    .thenBy { createdAt(it) }
+                                    .thenBy { it.packageName }
+                                    .thenBy { it.linkedUserId }
                     )
             appInfoList.clear()
             appInfoList.addAll(sorted)
+            val fullOrder = sorted.map { gridOrderKey(it) }.distinct()
+            if (fullOrder != order) {
+                InstanceStore.saveGridOrder(displayUserId, fullOrder)
+                Log.i(TAG, "applyGridOrder persisted stable order $fullOrder")
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Error applying grid order: ${e.message}")
         }
@@ -1669,6 +1690,27 @@ class AppsRepository {
             }
             val result = BlackBoxCore.get().launchApk(packageName, userId)
             launchLiveData.postValue(result)
+            // 1.55: first-entry death (29/12 TikTok 2: guest process
+            // SIGKILLed seconds after the first tap, second tap worked).
+            // For an instance that has never recorded a successful
+            // resume, watch briefly and relaunch ONCE if it died, so
+            // the user never has to tap twice. Instances with a
+            // recorded resume are left alone -- a quick exit there is
+            // the user's own back press, never fight it.
+            if (result && InstanceStore.sessionDot(packageName, userId)
+                            .lastResumedAtMs == 0L) {
+                Thread({
+                    try {
+                        Thread.sleep(6000)
+                        if (!BlackBoxCore.isRunningApplication(packageName, userId)) {
+                            Log.w(TAG, "First-entry death $packageName@$userId, relaunch once")
+                            BlackBoxCore.get().launchApk(packageName, userId)
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "First-entry watchdog failed: ${e.message}")
+                    }
+                }, "first-entry-watchdog").apply { isDaemon = true }.start()
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Error launching APK: ${e.message}")
             launchLiveData.postValue(false)
